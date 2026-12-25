@@ -30,6 +30,10 @@ All static datasets download and cache automatically into your configured `stati
 ## Quick Start
 
 ```bash
+# 0. Clone the repository (recommended over browser ZIP download)
+git clone https://github.com/helipocitac/CZ-NM.git
+cd CZ-NM
+
 # 1. Install dependencies (Python 3.10+, CUDA 12.x toolkit + CuPy)
 pip install -r requirements.txt
 

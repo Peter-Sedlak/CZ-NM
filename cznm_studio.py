@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -174,20 +175,35 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Empty script"})
                     return
                 JOBS_DIR.mkdir(parents=True, exist_ok=True)
-                ext = ".bat" if IS_WINDOWS else ".sh"
+                ext = ".txt" if IS_WINDOWS else ".sh"
                 job_path = JOBS_DIR / f"run_{job_name}{ext}"
                 job_path.write_text(script_text.replace("\n", "\r\n") if IS_WINDOWS else (script_text + "\n"), encoding="utf-8")
                 if not IS_WINDOWS:
                     os.chmod(job_path, 0o755)
                 if run_now:
-                    if IS_WINDOWS:
-                        subprocess.Popen(
-                            ["cmd.exe", "/k", str(job_path)],
-                            cwd=str(ROOT_DIR),
-                            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-                        )
+                    env = os.environ.copy()
+                    cmd_lines = []
+                    for raw_line in script_text.splitlines():
+                        ln = raw_line.strip()
+                        if not ln or ln.startswith(("#", "@echo", "set -euo", "pause")):
+                            continue
+                        if ln.startswith("set ") and "CZNM_BF16_LEVEL=" in ln:
+                            env["CZNM_BF16_LEVEL"] = ln.split("=", 1)[1].strip().strip('"')
+                            continue
+                        if ln.startswith("export ") and "CZNM_BF16_LEVEL=" in ln:
+                            env["CZNM_BF16_LEVEL"] = ln.split("=", 1)[1].strip().strip('"')
+                            continue
+                        cmd_lines.append(ln)
+                    if len(cmd_lines) == 1 and cmd_lines[0].lower().startswith("python "):
+                        argv = shlex.split(cmd_lines[0], posix=not IS_WINDOWS)
+                        argv[0] = sys.executable
+                        subprocess.Popen(argv, cwd=str(ROOT_DIR), env=env)
+                    elif not IS_WINDOWS:
+                        subprocess.Popen(["bash", str(job_path)], cwd=str(ROOT_DIR), env=env)
                     else:
-                        subprocess.Popen(["bash", str(job_path)], cwd=str(ROOT_DIR))
+                        # Multi-step jobs: run directly via saved command without spawning cmd.exe /k .bat
+                        self._send_json(200, {"ok": True, "saved": str(job_path), "launched": False, "note": "Multi-step command saved; copy and run in your terminal."})
+                        return
                 self._send_json(200, {"ok": True, "saved": str(job_path), "launched": run_now})
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)})
