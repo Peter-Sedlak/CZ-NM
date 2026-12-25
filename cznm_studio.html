@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CZ-NM Studio — Domain &amp; Mesh Designer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root {
+  --bg: #0b1020; --panel: #131b30; --panel2: #19233e; --border: #263356;
+  --text: #e6eefc; --muted: #8ea1c4; --accent: #38bdf8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: #0f1629; border-bottom: 1px solid var(--border); gap: 12px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); font-weight: 600; }
+.badge.gpu { background: rgba(34,197,94,0.14); color: #4ade80; border-color: rgba(34,197,94,0.35); cursor: pointer; }
+.tabs { display: flex; gap: 6px; }
+.tab-btn { background: var(--panel); color: var(--muted); border: 1px solid var(--border); padding: 6px 14px; border-radius: 7px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.tab-btn.active { background: linear-gradient(135deg,#0284c7,#2563eb); color: #fff; border-color: #38bdf8; }
+.gpu-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.gpu-bar select, .gpu-bar input { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; font-size: 12px; }
+
+.main { display: grid; grid-template-columns: 440px 1fr; flex: 1; min-height: 0; }
+.sidebar { background: var(--panel); border-right: 1px solid var(--border); overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.section { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+.section h3 { margin: 0 0 8px 0; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
+label.fld { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+label.fld input, label.fld select { background: #0e1528; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; font-size: 12.5px; width: 100%; }
+.check-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; margin-top: 6px; }
+.check-row label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.pill { background: #0e1528; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer; font-weight: 600; }
+.pill:hover { border-color: var(--accent); color: #fff; background: rgba(56,189,248,0.16); }
+
+.vram-meter { height: 11px; background: #090e1c; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+.vram-fill { height: 100%; transition: width 0.2s, background 0.2s; }
+.vram-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 11px; margin-top: 6px; }
+.stat-kv { background: #0e1528; border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; display: flex; justify-content: space-between; gap: 6px; }
+.stat-kv span { color: var(--muted); }
+.verdict { margin-top: 6px; padding: 5px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 700; text-align: center; }
+.verdict.ok { background: rgba(34,197,94,0.14); color: #4ade80; border: 1px solid rgba(34,197,94,0.35); }
+.verdict.warn { background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); }
+.verdict.bad { background: rgba(239,68,68,0.16); color: #f87171; border: 1px solid rgba(239,68,68,0.4); }
+
+.phys-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.pb { font-size: 10.5px; padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border); background: #0e1528; }
+.pb.on { border-color: rgba(56,189,248,0.5); color: #7dd3fc; background: rgba(56,189,248,0.1); }
+.pb.off { color: var(--muted); }
+
+.right { display: flex; flex-direction: column; min-height: 0; }
+#mapWrap { position: relative; flex: 1; min-height: 280px; }
+#map { width: 100%; height: 100%; background: #0a1426; }
+.map-overlay { position: absolute; top: 10px; right: 10px; z-index: 800; background: rgba(9,14,28,0.88); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 11px; color: var(--text); backdrop-filter: blur(6px); max-width: 310px; }
+.cmd-panel { height: 220px; background: #090e1c; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+.cmd-hdr { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; background: #0f1629; border-bottom: 1px solid var(--border); gap: 8px; }
+.cmd-actions { display: flex; gap: 6px; }
+.btn { background: var(--panel2); color: var(--text); border: 1px solid var(--border); padding: 5px 11px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: linear-gradient(135deg,#16a34a,#059669); border-color: #22c55e; color: #fff; }
+.btn.blue { background: linear-gradient(135deg,#0284c7,#2563eb); border-color: #38bdf8; color: #fff; }
+pre#cmdOut { margin: 0; padding: 10px 12px; overflow: auto; flex: 1; font-family: 'Cascadia Code', Consolas, monospace; font-size: 11.5px; line-height: 1.45; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; }
+.hidden { display: none !important; }
+.note { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
+.cov-warn { margin-top: 6px; font-size: 11px; padding: 5px 8px; border-radius: 5px; background: rgba(245,158,11,0.14); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); display: none; }
+table.bench { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+table.bench th, table.bench td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+table.bench th { background: #0e1528; color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>CZ-NM Studio</span>
+    <span class="badge">Open GPU NWP &amp; LES</span>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" id="tabReg" onclick="setMode('regional')">1. Regional / LES / Historic</button>
+    <button class="tab-btn" id="tabGlob" onclick="setMode('global')">2. Global Cubed-Sphere</button>
+    <button class="tab-btn" id="tabSetup" onclick="setMode('setup')">3. Storage &amp; Benchmarks</button>
+  </div>
+  <div class="gpu-bar">
+    <span id="gpuAutoBadge" class="badge gpu" onclick="refreshInfo()" title="Click to refresh GPU stats">Detecting GPU...</span>
+    <select id="gpuSelect" onchange="recalc()">
+      <option value="8">8 GB</option>
+      <option value="12" selected>12 GB</option>
+      <option value="16">16 GB</option>
+      <option value="24">24 GB</option>
+    </select>
+    <input type="number" id="wddmRes" value="1.2" step="0.1" min="0.4" max="3.0" style="width:52px" title="OS / Desktop VRAM Reserve (GiB)" onchange="recalc()">
+  </div>
+</header>
+
+<div class="main">
+  <div class="sidebar">
+    <!-- LIVE VRAM + RUNTIME + MAX GRID -->
+    <div class="section">
+      <h3>Live GPU &amp; Runtime Estimate <span id="vramPctLbl" style="color:var(--text)"></span></h3>
+      <div class="vram-meter"><div class="vram-fill" id="vramFill" style="width:50%"></div></div>
+      <div id="vramVerdict" class="verdict ok">SAFE</div>
+      <div class="vram-stats">
+        <div class="stat-kv"><span>Pure FP32 VRAM</span><strong id="stFp32">--</strong></div>
+        <div class="stat-kv"><span>Selected Mode</span><strong id="stSelVram">--</strong></div>
+        <div class="stat-kv"><span>Grid Cells</span><strong id="stCells">--</strong></div>
+        <div class="stat-kv"><span>Est. Disk / Out</span><strong id="stDisk">--</strong></div>
+        <div class="stat-kv"><span>Est. Time (4070S)</span><strong id="stRuntime">--</strong></div>
+        <div class="stat-kv"><span>Max Safe Grid</span><strong id="stMaxGrid">--</strong></div>
+      </div>
+    </div>
+
+    <!-- TAB 1: REGIONAL / LES / HISTORIC -->
+    <div id="regionalControls" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="section">
+        <h3>Quick Scale Templates</h3>
+        <div class="pills">
+          <button class="pill" onclick="applyTpl('meso9')">Mesoscale 9 km</button>
+          <button class="pill" onclick="applyTpl('conv3')">Storm 3 km</button>
+          <button class="pill" onclick="applyTpl('conv2')">Storm 2 km</button>
+          <button class="pill" onclick="applyTpl('les600')">Grey-Zone 600 m</button>
+          <button class="pill" onclick="applyTpl('les300')">Grey-Zone 300 m</button>
+          <button class="pill" onclick="applyTpl('les150')">True LES 150 m</button>
+        </div>
+        <div class="note">Click or drag the map pin anywhere on Earth — static 30 m/90 m Copernicus DEM, WorldCover 10 m, SoilGrids 250 m &amp; 12-month MODIS fields build automatically.</div>
+      </div>
+
+      <div class="section">
+        <h3>LBC / Boundary Forcing</h3>
+        <label class="fld">Live Forecast / Historical Archive / Nest Source
+          <select id="lbcSource" onchange="onLbcChange()">
+            <optgroup label="Global Live &amp; Historical (Anywhere on Earth)">
+              <option value="gfs_live" selected>NCEP GFS 0.25° Live (NOMADS / AWS S3)</option>
+              <option value="gfs_hist">NCEP GFS 0.25° Historical (AWS S3 / UCAR GDEX 2015+)</option>
+              <option value="gfs_anl">NCEP GFS 0.25° 6h Analyses (2015+)</option>
+              <option value="era5_arco">ARCO-ERA5 0.25° Reanalysis (1940+, Google Cloud)</option>
+              <option value="20crv3">NOAA 20CRv3 1.0° Reanalysis (1806–2015)</option>
+            </optgroup>
+            <optgroup label="Europe Regional Forcing">
+              <option value="icon_eu">DWD ICON-EU 6.5 km Live OpenData (Europe)</option>
+              <option value="icon_d2">DWD ICON-D2 2.2 km Live OpenData (Central EU)</option>
+              <option value="icon_eu_hist">DWD ICON-EU 6.5 km Historical (Source Coop)</option>
+              <option value="cerra">ECMWF CERRA 5.5 km Reanalysis (Europe 1984–2021)</option>
+            </optgroup>
+            <optgroup label="1-Way Downscale Nesting">
+              <option value="cznm_nest">Nest Inside Parent CZ-NM NetCDF (2 km → 600 m → 150 m → 75 m)</option>
+              <option value="global_nest">Nest Inside CZ-NM Global Cubed-Sphere Forecast</option>
+            </optgroup>
+          </select>
+        </label>
+        <div class="grid2" id="histDateRow" style="margin-top:6px;">
+          <label class="fld">Start Date (YYYYMMDD)<input type="text" id="regDate" value="20260101" oninput="recalc()"></label>
+          <label class="fld">Init Cycle UTC
+            <select id="regInit" onchange="recalc()"><option value="00">00Z</option><option value="06">06Z</option><option value="12">12Z</option><option value="18">18Z</option></select>
+          </label>
+        </div>
+        <div id="parentNcRow" style="display:none;margin-top:6px;">
+          <label class="fld">Detected Parent .nc in Outputs
+            <select id="parentNcSelect" onchange="if(this.value) document.getElementById('parentNc').value=this.value; recalc();"><option value="">-- pick or paste path below --</option></select>
+          </label>
+          <label class="fld" style="margin-top:4px;">Parent NetCDF Path<input type="text" id="parentNc" placeholder="Path to parent .nc file" oninput="recalc()"></label>
+          <div class="grid3" style="margin-top:4px;">
+            <label class="fld">Start +H<input type="number" id="nestStartH" value="0" min="0" max="168" oninput="recalc()"></label>
+            <label class="fld">Start +Min<input type="number" id="nestStartM" value="0" min="0" max="59" oninput="recalc()"></label>
+            <label class="fld">LBC Cad [m]<input type="number" id="nestCadM" value="15" min="1" max="180" oninput="recalc()"></label>
+          </div>
+        </div>
+        <div id="globalNestRow" style="display:none;margin-top:6px;" class="grid2">
+          <label class="fld">Global Driver<select id="nestGlobalNcube" onchange="recalc()"><option value="160">C160 (~62 km)</option><option value="256" selected>C256 (~39 km)</option><option value="320">C320 (~31 km)</option></select></label>
+          <label class="fld">Global Days<input type="number" id="nestGlobalDays" value="5" min="1" max="14" oninput="recalc()"></label>
+        </div>
+        <div id="covWarn" class="cov-warn"></div>
+      </div>
+
+      <div class="section">
+        <h3>Lambert Conformal Domain (Click / Drag Pin)</h3>
+        <div class="grid2">
+          <label class="fld">Center Lat (°N)<input type="number" id="clat" value="48.500" step="0.05" oninput="syncFromInputs()"></label>
+          <label class="fld">Center Lon (°E)<input type="number" id="clon" value="10.500" step="0.05" oninput="syncFromInputs()"></label>
+        </div>
+        <div class="grid3" style="margin-top:6px;">
+          <label class="fld">NX<input type="number" id="nx" value="500" min="64" max="1600" step="10" oninput="syncFromInputs()"></label>
+          <label class="fld">NY<input type="number" id="ny" value="450" min="64" max="1600" step="10" oninput="syncFromInputs()"></label>
+          <label class="fld">NZ<select id="nz" onchange="syncFromInputs()"><option value="60">60</option><option value="70" selected>70</option><option value="90">90</option></select></label>
+        </div>
+        <div class="grid3" style="margin-top:6px;">
+          <label class="fld">DX [m]<input type="number" id="dx" value="3000" min="30" max="20000" step="50" oninput="onDxChanged()"></label>
+          <label class="fld">Hours<input type="number" id="hours" value="24" min="0.1" max="168" step="0.25" oninput="recalc()"></label>
+          <label class="fld">Domain Tag<input type="text" id="tag" value="custom_3km" oninput="recalc()"></label>
+        </div>
+        <div class="check-row">
+          <label><input type="checkbox" id="regNoComp" onchange="recalc()"> Fast Uncompressed .nc</label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Scale-Aware Numerics &amp; Physics <label style="font-size:11px;color:var(--text);text-transform:none;"><input type="checkbox" id="autoTune" checked onchange="onDxChanged()"> Auto from DX</label></h3>
+        <div class="grid3">
+          <label class="fld">Precision<select id="regPrec" onchange="recalc()"><option value="0" selected>Pure FP32</option><option value="1">BF16-L1</option></select></label>
+          <label class="fld">dt [s]<input type="number" id="dtInit" value="15" step="0.05" oninput="recalc()"></label>
+          <label class="fld">dtau [s]<input type="number" id="dtau" value="3.0" step="0.01" oninput="recalc()"></label>
+        </div>
+        <div class="grid3" style="margin-top:6px;">
+          <label class="fld">dt_min [s]<input type="number" id="dtMin" value="6.0" step="0.05" oninput="recalc()"></label>
+          <label class="fld">Target CFL<input type="number" id="targetCfl" value="0.78" step="0.02" min="0.3" max="0.9" oninput="recalc()"></label>
+          <label class="fld">Davies nbdy<input type="number" id="nbdy" value="14" min="8" max="64" oninput="syncFromInputs()"></label>
+        </div>
+        <div class="grid3" style="margin-top:6px;">
+          <label class="fld">radt [s]<input type="number" id="radt" value="300" step="30" oninput="recalc()"></label>
+          <label class="fld">Out Cadence<input type="number" id="outCad" value="30" min="1" oninput="recalc()"></label>
+          <label class="fld">Unit<select id="outUnit" onchange="recalc()"><option value="min" selected>minutes</option><option value="sec">seconds</option></select></label>
+        </div>
+        <div class="check-row">
+          <label><input type="checkbox" id="optOml" checked onchange="recalc()"> 1D OML Ocean</label>
+          <label><input type="checkbox" id="optTopoRad" checked onchange="recalc()"> 3D Topo-Rad</label>
+          <label><input type="checkbox" id="optCpm" onchange="recalc()"> CPM Inflow (&le;200 m)</label>
+        </div>
+        <div class="phys-badges" id="physBadges"></div>
+      </div>
+    </div>
+
+    <!-- TAB 2: GLOBAL CUBED-SPHERE DESIGNER -->
+    <div id="globalControls" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="section">
+        <h3>Cubed-Sphere Resolution</h3>
+        <div class="pills">
+          <button class="pill" onclick="applyGlobPreset(160,0,'gpu')">C160 (~62 km FP32)</button>
+          <button class="pill" onclick="applyGlobPreset(256,1,'offload')">C256 (~39 km BF16)</button>
+          <button class="pill" onclick="applyGlobPreset(320,1,'offload')">C320 (~31 km BF16)</button>
+        </div>
+        <label class="fld">N_CUBE (per face) — <strong id="ncubeLbl" style="color:var(--accent)">C256 (~39.1 km)</strong>
+          <input type="range" id="ncubeSlider" min="96" max="384" step="16" value="256" oninput="onGlobalChange()">
+        </label>
+        <div class="note" id="globMeshStatus"></div>
+      </div>
+
+      <div class="section">
+        <h3>Analysis IC &amp; Run Options</h3>
+        <div class="grid2">
+          <label class="fld">IC Source<select id="globSrc" onchange="recalc()"><option value="ecmwf" selected>ECMWF IFS 0.25°</option><option value="gfs">NCEP GFS 0.25°</option></select></label>
+          <label class="fld">Cycle<select id="globCycle" onchange="recalc()"><option value="00">00Z</option><option value="12">12Z</option></select></label>
+        </div>
+        <div class="grid2" style="margin-top:6px;">
+          <label class="fld">Forecast Days<input type="number" id="globDays" value="10" min="1" max="180" oninput="recalc()"></label>
+          <label class="fld">dt [s]<input type="number" id="globDt" value="75" step="5" oninput="recalc()"></label>
+        </div>
+        <div class="grid2" style="margin-top:6px;">
+          <label class="fld">Precision<select id="globBf16" onchange="recalc()"><option value="0">Pure FP32</option><option value="1" selected>BF16-L1 (Hydro FP32)</option></select></label>
+          <label class="fld">3D Ocean Mode<select id="globOcean" onchange="recalc()"><option value="gpu">3D Ocean (GPU VRAM)</option><option value="offload" selected>3D Ocean (Pinned RAM)</option><option value="slab">Slab Ocean Only</option></select></label>
+        </div>
+        <div class="grid2" style="margin-top:6px;">
+          <label class="fld">Output Grid<select id="globOutDeg" onchange="recalc()"><option value="0.25" selected>0.25° (~28 km)</option><option value="0.50">0.50° (~55 km)</option><option value="1.00">1.00° (~111 km)</option></select></label>
+          <label class="fld">Date (auto = latest)<input type="text" id="globDate" value="auto" oninput="recalc()"></label>
+        </div>
+        <div class="check-row">
+          <label><input type="checkbox" id="globOisst" checked onchange="recalc()"> NOAA OISST + Sea Ice</label>
+          <label><input type="checkbox" id="globCdas" checked onchange="recalc()"> 3D Ocean Analysis</label>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: STORAGE PATHS & RTX 4070 SUPER BENCHMARKS -->
+    <div id="setupControls" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="section">
+        <h3>Storage Directories (cznm_paths.json)</h3>
+        <div class="note" style="margin-bottom:6px;">All model scripts read these paths automatically (no hardcoded drive letters).</div>
+        <label class="fld">NetCDF Forecast Outputs (<span id="freeOutLbl">--</span>)
+          <input type="text" id="cfgOutRoot" placeholder="~/cznm-data/outputs">
+        </label>
+        <label class="fld" style="margin-top:6px;">LBC &amp; Raw Forcing Cache (<span id="freeLbcLbl">--</span>)
+          <input type="text" id="cfgLbcRoot" placeholder="~/cznm-data/lbc">
+        </label>
+        <label class="fld" style="margin-top:6px;">Static Geodata Cache — DEM / WorldCover / SoilGrids / MODIS (<span id="freeStLbl">--</span>)
+          <input type="text" id="cfgStRoot" placeholder="~/cznm-data/static_cache">
+        </label>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+          <button class="btn primary" onclick="savePaths()">Save Paths</button>
+          <span id="pathSaveMsg" class="note"></span>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Measured RTX 4070 SUPER (12 GB) Benchmarks</h3>
+        <table class="bench">
+          <thead><tr><th>Mode / dx</th><th>Grid</th><th>FP32 VRAM</th><th>Speed</th></tr></thead>
+          <tbody>
+            <tr><td>Global C160 (~62 km)</td><td>6×160²×90</td><td>3.6 GiB</td><td>~145× RT</td></tr>
+            <tr><td>Global C256 (~39 km)</td><td>6×256²×90</td><td>6.5 GiB*</td><td>~35× RT</td></tr>
+            <tr><td>Global C320 (~31 km)</td><td>6×320²×90</td><td>9.8 GiB*</td><td>~18× RT</td></tr>
+            <tr><td>Regional 2.5 km</td><td>650×550×70</td><td>~5.6 GiB</td><td>41–57× RT</td></tr>
+            <tr><td>Grey-Zone 600 m</td><td>900×500×70</td><td>~7.2 GiB</td><td>9.8× RT</td></tr>
+            <tr><td>Grey-Zone 300 m</td><td>900×600×70</td><td>~8.2 GiB</td><td>4.4× RT</td></tr>
+            <tr><td>True LES 150 m</td><td>700×600×70</td><td>~6.8 GiB</td><td>2.2× RT</td></tr>
+            <tr><td>True LES 75 m</td><td>800×550×70</td><td>~7.1 GiB</td><td>1.0× RT</td></tr>
+          </tbody>
+        </table>
+        <div class="note">*C256/C320 measured with BF16-L1 + pinned 3D ocean offload. All Regional/LES benchmarks are Pure FP32 with full 2M microphysics, RRTMG, 6-layer LSM, 1D OML &amp; 3D Topo-Rad.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT PANE: MAP + GENERATED COMMAND -->
+  <div class="right">
+    <div id="mapWrap">
+      <div id="map"></div>
+      <div class="map-overlay">
+        <strong id="mapTitle">Custom Lambert Domain</strong><br>
+        <span id="mapDims" style="color:var(--accent)"></span><br>
+        <span style="color:var(--muted)">NW: <span id="cNW"></span> · NE: <span id="cNE"></span><br>SW: <span id="cSW"></span> · SE: <span id="cSE"></span></span>
+      </div>
+    </div>
+    <div class="cmd-panel">
+      <div class="cmd-hdr">
+        <span id="cmdLabel" style="font-size:12px;font-weight:700;color:var(--accent);">Generated Launch Command</span>
+        <div class="cmd-actions">
+          <button class="btn" onclick="copyCmd()">Copy</button>
+          <button class="btn blue" onclick="downloadScript()">Download Script</button>
+          <button class="btn primary" id="launchBtn" onclick="launchLocal(true)">▶ Launch in Terminal</button>
+        </div>
+      </div>
+      <pre id="cmdOut"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentMode = 'regional';
+let isWindows = navigator.userAgent.toLowerCase().includes('win');
+let repoRoot = '.';
+let prebuiltGlobal = [];
+let utcDate = new Date().toISOString().slice(0,10).replace(/-/g,'');
+let defCycle = '00';
+
+const map = L.map('map', { zoomControl: true }).setView([48.5, 10.5], 5);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+  attribution: 'Esri Topo', maxZoom: 15
+}).addTo(map);
+const outerPoly = L.polygon([], { color: '#ef4444', weight: 2, fillColor: '#ef4444', fillOpacity: 0.16 }).addTo(map);
+const spongePoly = L.polygon([], { color: '#f59e0b', weight: 1, dashArray: '5 5', fill: false }).addTo(map);
+const centerMarker = L.marker([48.5, 10.5], { draggable: true }).addTo(map);
+centerMarker.on('dragend', () => {
+  const ll = centerMarker.getLatLng();
+  document.getElementById('clat').value = ll.lat.toFixed(3);
+  document.getElementById('clon').value = ll.lng.toFixed(3);
+  recalc();
+});
+map.on('click', (e) => {
+  if (currentMode !== 'regional') return;
+  document.getElementById('clat').value = e.latlng.lat.toFixed(3);
+  document.getElementById('clon').value = e.latlng.lng.toFixed(3);
+  syncFromInputs();
+});
+
+function buildLccRing(clat, clon, wM, hM, steps = 16) {
+  const R = 6370000.0, d2r = Math.PI / 180, r2d = 180 / Math.PI;
+  const phi0 = clat * d2r, lam0 = clon * d2r;
+  let n = Math.sin(phi0);
+  if (Math.abs(n) < 1e-4) n = n >= 0 ? 1e-4 : -1e-4;
+  const sgn = n >= 0 ? 1 : -1;
+  const F = (Math.cos(phi0) * Math.pow(Math.tan(Math.PI/4 + phi0/2), n)) / n;
+  const rho0 = (R * F) / Math.pow(Math.tan(Math.PI/4 + phi0/2), n);
+  const xyToLL = (x, y) => {
+    const rho = sgn * Math.hypot(x, rho0 - y);
+    const th = Math.atan2(sgn * x, sgn * (rho0 - y));
+    let lon = (lam0 + th / n) * r2d;
+    if (lon > 180) lon -= 360; if (lon < -180) lon += 360;
+    const lat = (2 * Math.atan(Math.pow((R * F) / rho, 1 / n)) - Math.PI / 2) * r2d;
+    return [lat, lon];
+  };
+  const hw = wM / 2, hh = hM / 2, pts = [];
+  for (let i = 0; i <= steps; i++) pts.push(xyToLL(-hw + wM * i / steps, hh));
+  for (let i = 1; i <= steps; i++) pts.push(xyToLL(hw, hh - hM * i / steps));
+  for (let i = 1; i <= steps; i++) pts.push(xyToLL(hw - wM * i / steps, -hh));
+  for (let i = 1; i < steps; i++) pts.push(xyToLL(-hw, -hh + hM * i / steps));
+  return { pts, corners: { nw: xyToLL(-hw, hh), ne: xyToLL(hw, hh), sw: xyToLL(-hw, -hh), se: xyToLL(hw, -hh) } };
+}
+
+function setMode(m) {
+  currentMode = m;
+  ['regional','global','setup'].forEach(k => {
+    document.getElementById(k + 'Controls').classList.toggle('hidden', k !== m);
+    document.getElementById(k === 'regional' ? 'tabReg' : (k === 'global' ? 'tabGlob' : 'tabSetup')).classList.toggle('active', k === m);
+  });
+  recalc();
+}
+
+function applyTpl(k) {
+  const T = {
+    meso9:  { nx:480, ny:400, nz:70, dx:9000, h:72, lbc:'gfs_live',  tag:'meso_9km' },
+    conv3:  { nx:500, ny:450, nz:70, dx:3000, h:24, lbc:'gfs_live',  tag:'storm_3km' },
+    conv2:  { nx:600, ny:500, nz:70, dx:2000, h:24, lbc:'gfs_live',  tag:'storm_2km' },
+    les600: { nx:800, ny:500, nz:70, dx:600,  h:6,  lbc:'cznm_nest', tag:'les_600m' },
+    les300: { nx:800, ny:550, nz:70, dx:300,  h:3,  lbc:'cznm_nest', tag:'les_300m' },
+    les150: { nx:700, ny:600, nz:70, dx:150,  h:1,  lbc:'cznm_nest', tag:'les_150m' },
+  }[k];
+  document.getElementById('nx').value = T.nx;
+  document.getElementById('ny').value = T.ny;
+  document.getElementById('nz').value = T.nz;
+  document.getElementById('dx').value = T.dx;
+  document.getElementById('hours').value = T.h;
+  document.getElementById('lbcSource').value = T.lbc;
+  document.getElementById('tag').value = T.tag;
+  onLbcChange(); onDxChanged();
+}
+
+function onDxChanged() {
+  const dx = Math.max(25, parseFloat(document.getElementById('dx').value) || 3000);
+  if (document.getElementById('autoTune').checked) {
+    let dt, dtMin, dtau, cfl, radt, nbdy, outCad, outUnit, cpm, topo;
+    if (dx >= 6000) {
+      dt = +(dx/160).toFixed(1); dtMin = +(dx/500).toFixed(1); dtau = +Math.min(dx/1000, 0.45*dx/350).toFixed(2);
+      cfl=0.80; radt=600; nbdy=12; outCad=60; outUnit='min'; cpm=false; topo=false;
+    } else if (dx > 3000) {
+      dt = +(dx/160).toFixed(1); dtMin = +(dx/500).toFixed(1); dtau = +Math.min(dx/1000, 0.45*dx/350).toFixed(2);
+      cfl=0.78; radt=300; nbdy=14; outCad=30; outUnit='min'; cpm=false; topo=false;
+    } else if (dx >= 1000) {
+      dt = +(dx/160).toFixed(1); dtMin = +(dx/500).toFixed(1); dtau = +Math.min(dx/1000, 0.45*dx/350).toFixed(2);
+      cfl=0.78; radt=300; nbdy=14; outCad=dx<=2500?15:30; outUnit='min'; cpm=false; topo=true;
+    } else if (dx > 200) {
+      dt = +Math.max(0.4, 3.5*(dx/400)).toFixed(2); dtMin = +Math.max(0.15, dx/500).toFixed(2);
+      dtau = +Math.max(0.03, Math.min(dx/1000, 0.45*dx/350)).toFixed(3);
+      cfl=0.72; radt=150; nbdy=24; outCad=5; outUnit='min'; cpm=false; topo=true;
+    } else {
+      dt = +Math.max(0.12, 0.65*(dx/100)).toFixed(2); dtMin = +Math.max(0.03, dx/750).toFixed(3);
+      dtau = +Math.max(0.02, 0.345*dx/345).toFixed(3);
+      cfl=0.58; radt=30; nbdy=32; outCad=dx<=50?30:60; outUnit='sec'; cpm=true; topo=true;
+    }
+    document.getElementById('dtInit').value = dt; document.getElementById('dtMin').value = dtMin;
+    document.getElementById('dtau').value = dtau; document.getElementById('targetCfl').value = cfl;
+    document.getElementById('radt').value = radt; document.getElementById('nbdy').value = nbdy;
+    document.getElementById('outCad').value = outCad; document.getElementById('outUnit').value = outUnit;
+    document.getElementById('optCpm').checked = cpm; document.getElementById('optTopoRad').checked = topo;
+  }
+  syncFromInputs();
+}
+
+function onLbcChange() {
+  const src = document.getElementById('lbcSource').value;
+  document.getElementById('histDateRow').style.display = ['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','era5_arco','cerra','20crv3'].includes(src) ? 'grid' : 'none';
+  document.getElementById('parentNcRow').style.display = (src === 'cznm_nest') ? 'block' : 'none';
+  document.getElementById('globalNestRow').style.display = (src === 'global_nest') ? 'block' : 'none';
+  if (src === 'gfs_live') {
+    document.getElementById('regDate').value = utcDate;
+    document.getElementById('regInit').value = defCycle;
+  }
+  recalc();
+}
+
+function applyGlobPreset(nc, bf16, ocn) {
+  document.getElementById('ncubeSlider').value = nc;
+  document.getElementById('globBf16').value = String(bf16);
+  document.getElementById('globOcean').value = ocn;
+  document.getElementById('globDt').value = nc >= 300 ? 60 : (nc >= 224 ? 75 : 120);
+  onGlobalChange();
+}
+
+function onGlobalChange() {
+  const nc = parseInt(document.getElementById('ncubeSlider').value, 10);
+  document.getElementById('ncubeLbl').textContent = `C${nc} (~${(10000/nc).toFixed(1)} km)`;
+  recalc();
+}
+
+function syncFromInputs() {
+  centerMarker.setLatLng([parseFloat(document.getElementById('clat').value)||48.5, parseFloat(document.getElementById('clon').value)||10.5]);
+  recalc();
+}
+
+function fmtDuration(sec) {
+  if (!isFinite(sec) || sec <= 0) return '--';
+  if (sec < 90) return `~${Math.round(sec)} s`;
+  if (sec < 5400) return `~${Math.round(sec / 60)} min`;
+  return `~${Math.floor(sec/3600)}h ${Math.round((sec%3600)/60)}m`;
+}
+
+function updateVramUi(fp32Gb, selGb, cellsM, diskGb, rtTxt, maxGridTxt) {
+  const gpuGb = parseFloat(document.getElementById('gpuSelect').value) || 12.0;
+  const wddm = parseFloat(document.getElementById('wddmRes').value) || 1.2;
+  const usable = Math.max(1.0, gpuGb - wddm);
+  const pct = Math.min(100, (selGb / usable) * 100);
+  const fill = document.getElementById('vramFill');
+  fill.style.width = `${pct.toFixed(1)}%`;
+  const vEl = document.getElementById('vramVerdict');
+  document.getElementById('stFp32').textContent = `${fp32Gb.toFixed(2)} GiB`;
+  document.getElementById('stSelVram').textContent = `${selGb.toFixed(2)} GiB`;
+  document.getElementById('stCells').textContent = `${cellsM.toFixed(2)} M`;
+  document.getElementById('stDisk').textContent = `~${diskGb.toFixed(1)} GB`;
+  document.getElementById('stRuntime').textContent = rtTxt || '--';
+  document.getElementById('stMaxGrid').textContent = maxGridTxt || '--';
+  document.getElementById('vramPctLbl').textContent = `${selGb.toFixed(2)} / ${usable.toFixed(1)} GiB usable`;
+
+  if (selGb <= usable * 0.90) {
+    fill.style.background = 'linear-gradient(90deg,#16a34a,#22c55e)';
+    vEl.className = 'verdict ok';
+    vEl.textContent = `SAFE on ${gpuGb} GB GPU (${(usable - selGb).toFixed(2)} GiB headroom)`;
+  } else if (selGb <= usable * 1.03) {
+    fill.style.background = 'linear-gradient(90deg,#d97706,#f59e0b)';
+    vEl.className = 'verdict warn';
+    vEl.textContent = `BORDERLINE on ${gpuGb} GB — close apps or enable BF16-L1`;
+  } else {
+    fill.style.background = 'linear-gradient(90deg,#dc2626,#ef4444)';
+    vEl.className = 'verdict bad';
+    vEl.textContent = `EXCEEDS ${gpuGb} GB (+${(selGb - usable).toFixed(2)} GiB) — reduce NX/NY or N_CUBE`;
+  }
+}
+
+function recalc() {
+  if (currentMode === 'global') recalcGlobal();
+  else recalcRegional();
+}
+
+function recalcRegional() {
+  const clat = parseFloat(document.getElementById('clat').value) || 48.5;
+  const clon = parseFloat(document.getElementById('clon').value) || 10.5;
+  const nx = Math.max(64, parseInt(document.getElementById('nx').value, 10) || 500);
+  const ny = Math.max(64, parseInt(document.getElementById('ny').value, 10) || 450);
+  const nz = parseInt(document.getElementById('nz').value, 10) || 70;
+  const dx = Math.max(25, parseFloat(document.getElementById('dx').value) || 3000);
+  const nbdy = Math.max(8, parseInt(document.getElementById('nbdy').value, 10) || 14);
+  const hours = Math.max(0.05, parseFloat(document.getElementById('hours').value) || 24);
+  const tag = (document.getElementById('tag').value || 'custom').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const prec = parseInt(document.getElementById('regPrec').value, 10);
+  const lbc = document.getElementById('lbcSource').value;
+  const dt = parseFloat(document.getElementById('dtInit').value) || 15;
+  const dtMin = parseFloat(document.getElementById('dtMin').value) || 6;
+  const dtau = parseFloat(document.getElementById('dtau').value) || 3;
+  const cfl = parseFloat(document.getElementById('targetCfl').value) || 0.78;
+  const radt = parseFloat(document.getElementById('radt').value) || 300;
+  const outCad = Math.max(1, parseFloat(document.getElementById('outCad').value) || 30);
+  const outUnit = document.getElementById('outUnit').value;
+  const useOml = document.getElementById('optOml').checked;
+  const useTopo = document.getElementById('optTopoRad').checked;
+  const useCpm = document.getElementById('optCpm').checked;
+  const noComp = document.getElementById('regNoComp').checked;
+
+  const wM = (nx - 1) * dx, hM = (ny - 1) * dx;
+  const outer = buildLccRing(clat, clon, wM, hM, 18);
+  outerPoly.setLatLngs(outer.pts);
+  spongePoly.setLatLngs(buildLccRing(clat, clon, Math.max(dx*10, (nx-1-2*nbdy)*dx), Math.max(dx*10, (ny-1-2*nbdy)*dx), 12).pts);
+  document.getElementById('mapTitle').textContent = `Custom Lambert: ${tag}`;
+  document.getElementById('mapDims').textContent = `${nx}×${ny}×${nz} @ ${dx>=1000?(dx/1000).toFixed(2)+' km':dx+' m'} (${(wM/1000).toFixed(1)}×${(hM/1000).toFixed(1)} km)`;
+  const fmt = c => `${c[0].toFixed(2)}°, ${c[1].toFixed(2)}°`;
+  document.getElementById('cNW').textContent = fmt(outer.corners.nw); document.getElementById('cNE').textContent = fmt(outer.corners.ne);
+  document.getElementById('cSW').textContent = fmt(outer.corners.sw); document.getElementById('cSE').textContent = fmt(outer.corners.se);
+
+  const lats = outer.pts.map(p=>p[0]), lons = outer.pts.map(p=>p[1]);
+  const latMin = Math.min(...lats), latMax = Math.max(...lats), lonMin = Math.min(...lons), lonMax = Math.max(...lons);
+  let warnMsg = '';
+  if (lbc === 'icon_d2' && (latMin < 43.5 || latMax > 57.5 || lonMin < 0 || lonMax > 20.5)) warnMsg = 'Outside ICON-D2 (Central Europe) — switch to Live GFS or ARCO-ERA5.';
+  else if ((lbc === 'icon_eu' || lbc === 'icon_eu_hist') && (latMin < 29.5 || latMax > 70.5 || lonMin < -23.5 || lonMax > 62.5)) warnMsg = 'Outside ICON-EU (Europe) — switch to Live GFS or ARCO-ERA5.';
+  else if (lbc === 'cerra' && (latMin < 25 || latMax > 74 || lonMin < -32 || lonMax > 50)) warnMsg = 'Outside CERRA (Europe) — switch to GFS or ARCO-ERA5.';
+  document.getElementById('covWarn').style.display = warnMsg ? 'block' : 'none';
+  document.getElementById('covWarn').textContent = warnMsg;
+
+  const deepCu = dx >= 6000, shalCu = dx > 3000, isLesGray = dx > 200 && dx < 1000, isLesFull = dx <= 200;
+  const pblLabel = isLesFull ? '3D Deardorff LES (Full)' : (isLesGray ? 'LES Grey Zone (Honnert)' : '1D TKE / PBL (Honnert)');
+  document.getElementById('physBadges').innerHTML = [
+    [deepCu?'Deep CU: Grell-Freitas ON':'Deep CU: Explicit OFF', deepCu],
+    [shalCu?'Shallow CU: ON':'Shallow CU: OFF', shalCu],
+    [pblLabel, isLesFull || isLesGray],
+    [`DEM: ${dx<=1000?'GLO-30 (30m)':'GLO-90 (90m)'}`, true],
+    ['12-mo MODIS + SNOALB + SOILTEMP', true],
+  ].map(([t,on]) => `<span class="pb ${on?'on':'off'}">${t}</span>`).join('');
+
+  const cellsM = ((nx + 6) * (ny + 6) * nz) / 1e6;
+  const fp32Gb = 0.88 + 0.1554 * cellsM;
+  const bf16Gb = 0.88 + 0.1424 * cellsM;
+  const outSec = outUnit === 'sec' ? outCad : outCad * 60;
+  const nFrames = Math.max(2, Math.floor(hours * 3600 / outSec) + 1);
+  const diskGb = nFrames * (cellsM / 34.0) * (noComp ? 2.1 : 0.95);
+  const nSub = Math.min(16, Math.max(4, Math.round(dt / Math.max(dtau, 0.015))));
+  const stpPerSec = (72.0 / Math.max(cellsM, 1.0)) * (7.0 / (2.5 + 0.65 * nSub)) * (isLesFull ? 0.92 : 1.0) * (prec === 1 ? 1.08 : 1.0);
+  const rtEst = Math.max(0.05, (0.85 * dt) * stpPerSec);
+  const wallSec = (hours * 3600.0) / rtEst + nFrames * (cellsM / 32.0) * 1.1;
+  const gpuGb = parseFloat(document.getElementById('gpuSelect').value) || 12.0;
+  const wddm = parseFloat(document.getElementById('wddmRes').value) || 1.2;
+  const usable = Math.max(1.0, gpuGb - wddm);
+  const maxCellsM = Math.max(0, (usable * 0.92 - 0.88) / (prec === 1 ? 0.1424 : 0.1554));
+  const maxSide = Math.max(64, Math.floor(Math.sqrt((maxCellsM * 1e6) / nz)) - 6);
+  updateVramUi(fp32Gb, prec === 1 ? bf16Gb : fp32Gb, cellsM, diskGb, `${fmtDuration(wallSec)} (${rtEst.toFixed(1)}× RT)`, `~${maxSide}×${maxSide}×${nz}`);
+
+  const hdr = isWindows ? ['@echo off', `set "CZNM_BF16_LEVEL=${prec}"`, ''] : ['#!/usr/bin/env bash', 'set -euo pipefail', `export CZNM_BF16_LEVEL=${prec}`, ''];
+  const sep = isWindows ? '\\' : '/';
+  const outFlag = outUnit === 'sec' ? `--out_interval_sec ${outCad}` : `--out_interval_min ${outCad}`;
+  const compFlag = noComp ? ' --no_compress' : '';
+  const omlFlag = useOml ? '' : ' --no_ocean_physics';
+
+  if (['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','era5_arco','cerra','20crv3'].includes(lbc)) {
+    const dtStr = document.getElementById('regDate').value.trim() || utcDate;
+    const iniStr = document.getElementById('regInit').value;
+    const srcArg = lbc === 'era5_arco' ? 'era5 --era5_backend arco' : (lbc === 'icon_eu_hist' ? 'icon_eu' : (lbc === 'gfs_live' || lbc === 'gfs_hist' ? 'gfs' : lbc));
+    let cmd = `python -u Regional${sep}Historic${sep}run_historic.py --source ${srcArg} --date ${dtStr} --init ${iniStr} --hours ${hours} --center_lat ${clat.toFixed(4)} --center_lon ${clon.toFixed(4)} --nx ${nx} --ny ${ny} --nz ${nz} --dx ${dx} --tag ${tag} --nbdy ${nbdy} --dt ${dt} --dt_min ${dtMin} --dtau ${dtau} --target_cfl ${cfl} --radt ${radt}${useTopo?' --topo_rad':' --no_topo_rad'}${omlFlag}${compFlag}`;
+    if (outUnit === 'min') cmd += ` --out_interval_min ${outCad}`;
+    hdr.push(cmd);
+  } else if (lbc === 'global_nest') {
+    const gNc = document.getElementById('nestGlobalNcube').value;
+    const gDays = document.getElementById('nestGlobalDays').value;
+    const gDt = gNc==='320'?60:(gNc==='256'?75:120);
+    const initNpz = gNc==='160' ? `output${sep}initial_analysis.npz` : `output${sep}initial_analysis_c${gNc}.npz`;
+    hdr.push(
+      `pushd Global`,
+      `python -u tools${sep}ingest_analysis.py --ncube ${gNc} --source ecmwf --out ${initNpz}`,
+      `python -u run_3d_seasonal.py --ncube ${gNc} --days ${gDays} --dt ${gDt} --init_analysis ${initNpz} --no_plots`,
+      `popd`,
+      `# Then run Regional/LES/run_les.py or Regional/run_forecast.py nested from the Global NetCDF.`
+    );
+  } else {
+    let cmd = `python -u Regional${sep}LES${sep}run_les.py --lbc_source ${lbc} --center_lat ${clat.toFixed(4)} --center_lon ${clon.toFixed(4)} --nx ${nx} --ny ${ny} --nz ${nz} --dx ${dx} --tag ${tag} --hours ${hours} --nbdy ${nbdy} ${outFlag} --dt ${dt} --dt_min ${dtMin} --dtau ${dtau} --target_cfl ${cfl} --radt ${radt}${useCpm?' --cpm':' --no_cpm'}${useTopo?'':' --no_topo_rad'}${omlFlag}${compFlag}`;
+    if (lbc === 'cznm_nest') {
+      cmd += ` --parent_nc "${document.getElementById('parentNc').value.trim()}" --start_hour ${document.getElementById('nestStartH').value} --start_min ${document.getElementById('nestStartM').value} --lbc_cadence_min ${document.getElementById('nestCadM').value}`;
+    }
+    hdr.push(cmd);
+  }
+  document.getElementById('cmdOut').textContent = hdr.join('\n');
+}
+
+function recalcGlobal() {
+  const nc = parseInt(document.getElementById('ncubeSlider').value, 10);
+  const km = 10000.0 / nc;
+  const src = document.getElementById('globSrc').value;
+  const dateStr = document.getElementById('globDate').value.trim();
+  const cyc = document.getElementById('globCycle').value;
+  const days = Math.max(1, parseInt(document.getElementById('globDays').value, 10) || 10);
+  const bf16 = parseInt(document.getElementById('globBf16').value, 10);
+  const ocn = document.getElementById('globOcean').value;
+  const dt = parseInt(document.getElementById('globDt').value, 10) || 75;
+  const outDeg = document.getElementById('globOutDeg').value;
+  const useOisst = document.getElementById('globOisst').checked;
+  const useCdas = document.getElementById('globCdas').checked;
+
+  const r2 = Math.pow(nc / 160.0, 2);
+  const fp32Gb = 0.72 + 2.83 * r2;
+  const kSel = ocn==='slab' ? (bf16===0?2.48:2.21) : (ocn==='offload' ? (bf16===0?2.55:2.26) : (bf16===0?2.83:2.52));
+  const bSel = ocn==='slab' ? (bf16===0?0.72:0.76) : (ocn==='offload' ? (bf16===0?0.75:0.78) : (bf16===0?0.72:0.76));
+  const selGb = bSel + kSel * r2;
+  const cellsM = (6 * nc * nc * 90) / 1e6;
+  const diskGb = (days <= 7 ? days*8 : 56+(days-7)*4) * (outDeg==='0.25'?0.055:0.015);
+  const rtGlob = 145.0 * Math.pow(160.0 / nc, 2.0) * (dt / 120.0) * (bf16 > 0 ? 1.08 : 1.0) * (ocn === 'offload' ? 0.92 : 1.0);
+  const wallSecG = (days * 86400.0) / Math.max(rtGlob, 1.0);
+  const gpuGb = parseFloat(document.getElementById('gpuSelect').value) || 12.0;
+  const wddm = parseFloat(document.getElementById('wddmRes').value) || 1.2;
+  const usable = Math.max(1.0, gpuGb - wddm);
+  const maxNc = Math.max(96, Math.floor((160.0 * Math.sqrt(Math.max(0.1, (usable * 0.95 - bSel) / kSel))) / 16.0) * 16);
+  updateVramUi(fp32Gb, selGb, cellsM, diskGb, `${fmtDuration(wallSecG)} (${rtGlob.toFixed(0)}× RT)`, `Max C${maxNc} (~${(10000/maxNc).toFixed(0)} km)`);
+
+  document.getElementById('mapTitle').textContent = `Global Cubed-Sphere C${nc} (~${km.toFixed(1)} km)`;
+  document.getElementById('mapDims').textContent = `6 × ${nc} × ${nc} × 90 (${cellsM.toFixed(1)}M cells)`;
+  document.getElementById('cNW').textContent='90°N, 180°W'; document.getElementById('cNE').textContent='90°N, 180°E';
+  document.getElementById('cSW').textContent='90°S, 180°W'; document.getElementById('cSE').textContent='90°S, 180°E';
+  const isPre = prebuiltGlobal.includes(nc);
+  document.getElementById('globMeshStatus').innerHTML = isPre
+    ? `<span style="color:#4ade80">✔ C${nc} static stack ready in Global/output/.</span>`
+    : `<span style="color:#fbbf24">⚙ C${nc} static stack auto-builds automatically on first run (grid, ETOPO1, 3D ocean, MODIS, aerosols).</span>`;
+
+  const sep = isWindows ? '\\' : '/';
+  const initNpz = nc===160 ? `output${sep}initial_analysis.npz` : `output${sep}initial_analysis_c${nc}.npz`;
+  const lines = isWindows ? ['@echo off', 'cd /d Global', ''] : ['#!/usr/bin/env bash', 'set -euo pipefail', 'cd Global', ''];
+  let ing = `python -u tools${sep}ingest_analysis.py --ncube ${nc} --source ${src} --cycle ${cyc} --out ${initNpz}`;
+  if (dateStr && dateStr.toLowerCase() !== 'auto') ing += ` --date ${dateStr}`;
+  if (!useOisst) ing += ' --no_oisst';
+  if (!useCdas) ing += ' --no_ocean_analysis';
+  const ocnF = ocn==='slab' ? '--no_ocean' : (ocn==='offload' ? '--couple_ocean --ocean_offload' : '--couple_ocean --no_ocean_offload');
+  const run = `python -u run_3d_seasonal.py --ncube ${nc} --days ${days} --dt ${dt} --out_deg ${outDeg} --bf16_level ${bf16} ${ocnF} --init_analysis ${initNpz} --no_plots`;
+  lines.push(ing, run);
+  document.getElementById('cmdOut').textContent = lines.join('\n');
+}
+
+async function savePaths() {
+  const msg = document.getElementById('pathSaveMsg');
+  msg.textContent = 'Saving...';
+  try {
+    const r = await fetch('/api/paths', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        output_root: document.getElementById('cfgOutRoot').value.trim(),
+        lbc_root: document.getElementById('cfgLbcRoot').value.trim(),
+        static_cache_root: document.getElementById('cfgStRoot').value.trim(),
+      })
+    });
+    const d = await r.json();
+    if (d.ok) { msg.textContent = 'Saved to cznm_paths.json!'; refreshInfo(); }
+    else msg.textContent = 'Error: ' + d.error;
+  } catch (e) { msg.textContent = 'Run via python cznm_studio.py to save paths.'; }
+}
+
+function copyCmd() { navigator.clipboard.writeText(document.getElementById('cmdOut').textContent); alert('Copied!'); }
+function downloadScript() {
+  const ext = isWindows ? 'bat' : 'sh';
+  const txt = isWindows ? document.getElementById('cmdOut').textContent.replace(/\n/g, '\r\n') : document.getElementById('cmdOut').textContent;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain' }));
+  a.download = `cznm_${currentMode}.${ext}`;
+  a.click();
+}
+async function launchLocal(runNow) {
+  const name = currentMode==='regional' ? (document.getElementById('tag').value||'custom') : `global_c${document.getElementById('ncubeSlider').value}`;
+  try {
+    const resp = await fetch('/api/launch', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ job_name: name, script_text: document.getElementById('cmdOut').textContent, run_now: runNow }) });
+    const data = await resp.json();
+    if (data.ok) alert(`Saved to ${data.saved} and launched!`);
+    else alert('Error: ' + data.error);
+  } catch (e) { alert('Start the local server with: python cznm_studio.py'); }
+}
+
+async function refreshInfo() {
+  try {
+    const info = await (await fetch('/api/info')).json();
+    isWindows = !!info.is_windows;
+    repoRoot = info.root || '.';
+    utcDate = info.utc_date || utcDate;
+    defCycle = info.default_cycle || defCycle;
+    prebuiltGlobal = info.prebuilt_global || [];
+    document.getElementById('regDate').value = utcDate;
+    document.getElementById('regInit').value = defCycle;
+    if (info.gpu && info.gpu.detected) {
+      document.getElementById('gpuAutoBadge').textContent = `${info.gpu.name} · ${info.gpu.free_gib}/${info.gpu.total_gib} GiB free`;
+      const sel = document.getElementById('gpuSelect');
+      const rounded = info.gpu.total_gib > 20 ? '24' : (info.gpu.total_gib > 14 ? '16' : (info.gpu.total_gib > 10 ? '12' : '8'));
+      sel.value = rounded;
+    } else {
+      document.getElementById('gpuAutoBadge').textContent = 'GPU undetected (select VRAM)';
+    }
+    if (info.paths) {
+      document.getElementById('cfgOutRoot').value = info.paths.output_root || '';
+      document.getElementById('cfgLbcRoot').value = info.paths.lbc_root || '';
+      document.getElementById('cfgStRoot').value = info.paths.static_cache_root || '';
+      document.getElementById('freeOutLbl').textContent = `${info.paths.output_free_gb} GB free`;
+      document.getElementById('freeLbcLbl').textContent = `${info.paths.lbc_free_gb} GB free`;
+      document.getElementById('freeStLbl').textContent = `${info.paths.static_free_gb} GB free`;
+    }
+    const sel = document.getElementById('parentNcSelect');
+    if (Array.isArray(info.parent_ncs) && info.parent_ncs.length) {
+      sel.innerHTML = '<option value="">-- choose parent .nc --</option>' + info.parent_ncs.map(x => `<option value="${x.path.replace(/"/g,'&quot;')}">${x.label}</option>`).join('');
+    }
+    recalc();
+  } catch (e) {
+    document.getElementById('gpuAutoBadge').textContent = 'Static HTML Mode';
+    recalc();
+  }
+}
+
+onDxChanged();
+refreshInfo();
+</script>
+</body>
+</html>

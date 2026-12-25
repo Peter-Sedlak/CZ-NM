@@ -1,0 +1,38 @@
+# Python & IDE
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.vscode/
+.idea/
+
+# Local user configuration & generated launch scripts
+cznm_paths.json
+custom_jobs/
+
+# Simulation outputs, static caches, grids & forcing archives
+*.nc
+*.nc4
+*.npz
+*.npy
+*.bin
+*.grib
+*.grib2
+*.idx
+*.tif
+*.tiff
+*.grd
+*.tar.bz2
+*.tar.gz
+*.zip
+*.png
+*.mp4
+*.log
+
+Global/output/
+Global/build/
+Regional/output/
+Regional/data/
+benchmarks/
