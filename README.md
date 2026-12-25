@@ -45,7 +45,7 @@ python setup_cznm.py
 python cznm_studio.py
 ```
 
-See [TUTORIAL.md](TUTORIAL.md) for step-by-step CLI examples (Global, Regional, Historic, and nested LES).
+See [TUTORIAL.md](TUTORIAL.md) for step-by-step CLI examples (Global, Regional, Historic, and nested LES), and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Benchmarks (NVIDIA RTX 4070 SUPER 12 GB, Pure FP32 unless noted)
 
