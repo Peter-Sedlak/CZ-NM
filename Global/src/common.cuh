@@ -17,18 +17,43 @@
 #define DT_DYN_CONFIG ((N_CUBE_CONFIG >= 300) ? 60.0f : ((N_CUBE_CONFIG >= 240) ? 75.0f : 120.0f))
 #endif
 
+// Portable launch bounds: on AMD HIP/RDNA2, omit the 2nd minBlocks hint to avoid forced VGPR spilling
+#if defined(__HIP_PLATFORM_AMD__)
+#define CZNM_LAUNCH_BOUNDS(max_threads, min_blocks) __launch_bounds__(max_threads)
+#else
+#define CZNM_LAUNCH_BOUNDS(max_threads, min_blocks) __launch_bounds__(max_threads, min_blocks)
+#endif
+
 // Mixed-precision global-memory storage helpers (strict IEEE-754 FP32 compute in registers)
 __device__ __forceinline__ float elem_to_f32(float v) { return v; }
 
 #if CZNM_BF16_LEVEL >= 1
+#if defined(__HIP_PLATFORM_AMD__)
+using cznm_bf16_t = unsigned short;
+__device__ __forceinline__ float cznm_bf16_to_f32(cznm_bf16_t v) {
+    return __uint_as_float(static_cast<unsigned int>(v) << 16);
+}
+__device__ __forceinline__ cznm_bf16_t cznm_f32_to_bf16(float f) {
+    unsigned int u = __float_as_uint(f);
+    if ((u & 0x7FFFFFFFu) > 0x7F800000u) {
+        return static_cast<unsigned short>((u >> 16) | 0x0040u);
+    }
+    unsigned int lsb = (u >> 16) & 1u;
+    return static_cast<unsigned short>((u + 0x7FFFu + lsb) >> 16);
+}
+#else
 #include <cuda_bf16.h>
-using aux_t = __nv_bfloat16;
-__device__ __forceinline__ float elem_to_f32(__nv_bfloat16 v) { return __bfloat162float(v); }
+using cznm_bf16_t = __nv_bfloat16;
+__device__ __forceinline__ float cznm_bf16_to_f32(cznm_bf16_t v) { return __bfloat162float(v); }
+__device__ __forceinline__ cznm_bf16_t cznm_f32_to_bf16(float f) { return __float2bfloat16(f); }
+#endif
+using aux_t = cznm_bf16_t;
+__device__ __forceinline__ float elem_to_f32(cznm_bf16_t v) { return cznm_bf16_to_f32(v); }
 __device__ __forceinline__ float ld_aux(const aux_t* __restrict__ p, int idx) {
-    return __bfloat162float(p[idx]);
+    return cznm_bf16_to_f32(p[idx]);
 }
 __device__ __forceinline__ void st_aux(aux_t* __restrict__ p, int idx, float v) {
-    p[idx] = __float2bfloat16(v);
+    p[idx] = cznm_f32_to_bf16(v);
 }
 #else
 using aux_t = float;
@@ -41,12 +66,12 @@ __device__ __forceinline__ void st_aux(aux_t* __restrict__ p, int idx, float v) 
 #endif
 
 #if CZNM_BF16_LEVEL >= 2
-using hydro_t = __nv_bfloat16;
+using hydro_t = cznm_bf16_t;
 __device__ __forceinline__ float ld_hydro(const hydro_t* __restrict__ p, int idx) {
-    return __bfloat162float(p[idx]);
+    return cznm_bf16_to_f32(p[idx]);
 }
 __device__ __forceinline__ void st_hydro(hydro_t* __restrict__ p, int idx, float v) {
-    p[idx] = __float2bfloat16(v);
+    p[idx] = cznm_f32_to_bf16(v);
 }
 #else
 using hydro_t = float;

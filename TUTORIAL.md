@@ -4,15 +4,47 @@ This guide walks through initial setup, storage configuration, and running Globa
 
 ## 1. Prerequisites
 
-- NVIDIA GPU (8 GB+ VRAM; 12 GB+ recommended) with CUDA 12.x toolkit installed
-- Python 3.10+ (Windows or Linux)
-- Install Python dependencies:
+- **GPU:** 8 GB+ VRAM (12 GB+ recommended):
+  - **NVIDIA (Windows or Linux):** CUDA 12.x toolkit (`cupy-cuda12x`)
+  - **AMD Radeon (Linux ROCm 6.x / 7.x):** RX 6000 (RDNA2), RX 7000 (RDNA3), RX 9000 (RDNA4), Radeon PRO, or Instinct (`cupy-rocm-*`)
+- **Python:** 3.10+
+
+### Windows (NVIDIA CUDA)
 
 ```bash
 pip install -r requirements.txt
+python tools/verify_gpu_backend.py
 ```
 
-On Linux, you can also inspect `setup_linux.sh` for system libraries (`libeccodes`, NetCDF/HDF5, CUDA paths).
+### Linux (NVIDIA CUDA or AMD Radeon ROCm)
+
+Install `libeccodes` (`sudo apt install libeccodes0 libeccodes-dev` on Ubuntu/Debian), then run the automated setup script:
+
+```bash
+chmod +x setup_linux.sh
+./setup_linux.sh                   # Auto-detects NVIDIA CUDA or AMD ROCm
+# Or explicitly:
+./setup_linux.sh --backend cuda
+./setup_linux.sh --backend rocm
+```
+
+Activate the generated environment before running CZ-NM:
+
+```bash
+source ./activate_cznm.sh
+python tools/verify_gpu_backend.py
+```
+
+### AMD Radeon RX 6600 / 6700 (`gfx1032` / `gfx1031`, 8 GB VRAM) Notes
+
+- **OS requirement:** Use **native Linux** (e.g., Ubuntu 24.04 dual-boot or external USB SSD). AMD's WSL2 ROCm driver does not support RDNA2 cards (WSL2 ROCm works on RX 7000/9000 only).
+- **Driver permissions:** Ensure your Linux user is in the `render` and `video` groups (`sudo usermod -aG render,video $USER`, then log out and back in).
+- **Architecture override:** `setup_linux.sh` and `activate_cznm.sh` automatically export `HSA_OVERRIDE_GFX_VERSION=10.3.0` for `gfx1031`/`gfx1032` GPUs.
+- **No `rocBLAS` / `hipFFT` required:** CZ-NM's dynamical cores, physics, 3D ocean JEBAR solver, and 3DVar run pure JIT-compiled HIP kernels + CuPy elementwise ops, avoiding `rocBLAS` Tensile binary mismatches on consumer RDNA2 cards.
+- **Recommended 8 GB starting grids:**
+  - Regional 3 km: `500 × 450 × 70` FP32 (~3.8 GiB VRAM)
+  - Global `C160` (~62 km): `6 × 160 × 160 × 90` FP32 (~3.6 GiB VRAM)
+  - Global `C240` (~42 km): `--bf16_level 1 --couple_ocean --ocean_offload` (~6.0 GiB VRAM)
 
 ## 2. First-Time Setup & Storage Directories
 

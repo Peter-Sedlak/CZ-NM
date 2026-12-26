@@ -14,6 +14,7 @@ import netCDF4 as nc
 from src.platform_paths import configure_cuda_env, default_global_out_dir
 _CUDA_PATH, _CUDA_INC = configure_cuda_env()
 import cupy as cp
+from src.gpu_backend import compile_raw_module_file
 
 from src.common_const import *
 
@@ -67,17 +68,17 @@ class CZNMNetCDFExporter:
         self.complevel = complevel
         self.time_idx = 0
 
-        # Load Post-Processing CUDA Module (Strict IEEE-754)
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{os.path.abspath('src')}",
-            *([f"-I{_CUDA_INC}"] if _CUDA_INC else []),
-            f"-DN_CUBE_CONFIG={self.n_cube}",
-            f"-DNZ_CONFIG={NZ}",
-            f"-DCZNM_BF16_LEVEL={self.bf16_level}",
+        # Load Post-Processing GPU Module (Strict IEEE-754)
+        self.mod_post = compile_raw_module_file(
+            "src/post_interp.cu",
+            include_dirs=(os.path.abspath("src"),),
+            defines=(
+                f"-DN_CUBE_CONFIG={self.n_cube}",
+                f"-DNZ_CONFIG={NZ}",
+                f"-DCZNM_BF16_LEVEL={self.bf16_level}",
+            ),
+            cuda_include_dir=_CUDA_INC,
         )
-        with open("src/post_interp.cu", "r", encoding="utf-8") as f:
-            self.mod_post = cp.RawModule(code=f.read(), options=nvrtc_opts)
 
         self.reconstruct_wind_k = self.mod_post.get_function("reconstruct_wind_kernel")
         self.vertical_interp_k  = self.mod_post.get_function("vertical_interp_plev_kernel")

@@ -4,6 +4,33 @@ All notable changes to the public CZ-NM release are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-27
+
+Full Linux support (NVIDIA CUDA + AMD Radeon ROCm/HIP), CZ-NM Studio security hardening, and Global/Regional physics fixes.
+
+### Security
+- **CZ-NM Studio CSRF, Origin & DNS-rebinding protection (`cznm_studio.py`, `cznm_studio.html`):** Hardened both `/api/launch` and `/api/paths` against drive-by browser requests from external websites. Added a per-session cryptographic CSRF token (`X-CZNM-Token` injected via `<meta name="cznm-token">`, verified with `hmac.compare_digest`), strict `Host` header allowlist, `Origin` + `Sec-Fetch-Site` enforcement (blocking `Origin: null` and `OPTIONS` preflights), `Content-Type: application/json` enforcement (blocking simple `text/plain` CORS POSTs), `256 KiB` request cap, Windows reserved-name and `JOBS_DIR.resolve()` containment checks, response hardening headers (`X-Frame-Options: DENY`, `CSP: frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`), and a startup warning for non-loopback `--host` bindings.
+
+### Added
+- **Unified CUDA & ROCm/HIP GPU backend (`Global/src/gpu_backend.py`, `Regional/src/gpu_backend.py`):** Auto-detects NVIDIA CUDA vs AMD ROCm/HIP (`nvidia-smi`, `rocm-smi`/`rocminfo`, `cupy.cuda.Device()`), compiles all 36 `RawModule` kernels under strict IEEE-754 with automatic `hipRTC` → `hipcc` fallback, gates HIP Graph capture safely (`CZNM_ALLOW_HIP_GRAPH=1` opt-in), and replaces all CuPy BLAS calls with BLAS-free `gpu_l2_norm` / elementwise sums (zero `rocBLAS` / `hipFFT` required).
+- **GPU backend verification tool (`tools/verify_gpu_backend.py`):** Verifies BF16 storage round-trip, 32-lane sub-warp shuffle parity on `(32, 4, 1)` blocks (Wave32 & Wave64 safe), BLAS-free norms, and compiles every Global & Regional `.cu` kernel.
+- **Automated Linux CUDA & ROCm installer (`setup_linux.sh`):** Supports `--backend auto|cuda|rocm`, checks `/dev/kfd` permissions and `libeccodes`, auto-detects consumer RDNA2 GPUs (`RX 6600 / gfx1032`, `RX 6700 XT / gfx1031`) to configure `HSA_OVERRIDE_GFX_VERSION=10.3.0`, installs matching `cupy-cuda12x` or `cupy-rocm-*` wheels, generates `activate_cznm.sh`, and runs a GPU smoke test.
+- **Split requirements (`requirements-core.txt` + `requirements.txt`):** Separated GPU-agnostic scientific dependencies (`h5py`, `ecmwf-opendata`, `rasterio`, `zarr`, `gcsfs`, etc.) from `cupy-cuda12x` for cleaner Linux ROCm installs.
+
+### Changed
+- **Portable GPU kernels (`.cu` / `.cuh`):**
+  - `Global/src/phys/phys_radiation.cu`: Wrapped all 29 warp-shuffle calls in `cznm_shfl_up/down/xor` (`__shfl_*` with explicit `width=32` on HIP so both Wave32 RDNA2/3/4 and Wave64 CDNA/GCN match bit-for-bit).
+  - `Global/src/common.cuh`, `Regional/src/common.cuh`, `Regional/src/phys/horiz_diffusion.cu`: Added header-free, bit-exact IEEE-754 BF16 bit-conversion helpers on `__HIP_PLATFORM_AMD__` (no `<cuda_bf16.h>` or hardware BF16 ALU required).
+  - `Global/src/dycore_hydro.cu`, `Regional/src/dycore_rk3_hevi.cu`, `Regional/src/phys/microphysics_2m.cu`: Guarded 2-argument `__launch_bounds__` via `CZNM_LAUNCH_BOUNDS` to avoid forced VGPR spilling on RDNA2 CUs.
+- **CZ-NM Studio & `setup_cznm.py`:** Cross-vendor NVIDIA/AMD GPU detection, automatic `0.6 GiB` OS VRAM reserve on Linux (vs `1.2 GiB` Windows WDDM), headless Linux browser-launch guard, and automatic `export HSA_OVERRIDE_GFX_VERSION=10.3.0` emission in generated Linux scripts for consumer RDNA2 cards.
+
+### Fixed
+- **Global cumulus dewpoint & MUCAPE blowup (`Global/src/phys/phys_cumulus.cu`):** Switched convective interface fluxes from downwind `env[k]` to strictly upwind `env[k-1]` (`theta`, `qv`, `ua`, `ub`), added a CFL-safe monotone sub-cloud mass-flux taper with an entraining sub-cloud plume, replaced the `-6 K`-clamped saturated downdraft with an MSE-consistent 90%-RH subsaturated downdraft, and added a 95%-RH wet-bulb cap on `dqv_dd` with exact rain closure.
+- **Regional & Global LSM snow-depth `T_skin` clamp (`Regional/src/phys/lsm_surface.cu`, `Regional/src/phys/lsm_engine.py`, `Global/src/phys/lsm_coupled.cuh`, `Global/run_3d_seasonal.py`):** Replaced the hard composite skin clamp over snow with a two-tile canopy/terrain snow-cover formulation (`f_snow`, `f_snow_max`) and MODIS-consistent open-snow albedo cap, evaluated melt excess `F_excess` strictly on the snow tile so bare/forest fractions warm freely above `0 °C`, ported the flux-consistent `qsurf` diagnostic to Global, and synced `t=0` initial albedo and skin temperature.
+- **Regional cloud-top level-stepping artifacts (`Regional/src/phys/shallow_cumulus.cu`, `Regional/src/phys/pbl_tke.cu`):** Replaced integer `k_top` cutoff in `shallow_cumulus.cu` with a continuous zero-crossing `z_top_cont`, interface-evaluated mass flux with a C¹ cubic top taper `(1 - s)²(1 + 1.5s)`, and upwind environmental return-flow subsidence (`h_col[k+1]`, `q_col[k+1]`). Updated `pbl_calc_n2` in `pbl_tke.cu` to require cloud water in both adjacent layers (`min(qc_u, qc_d)`) and smoothly blend dry N² to moist Nₘ² over `[0, 5e-5 kg/kg]`.
+- Removed unused `ml_dtypes` dependency from `Regional/src/bf16_utils.py` (replaced with pure NumPy IEEE-754 BF16 rounding).
+- Added `backend_kwargs={"indexpath": ""}` to remaining `cfgrib` readers in `Global/tools/build_surface.py`, `Global/tools/ingest_analysis.py`, and `Regional/src/static_geodata.py`.
+
 ## [1.0.0] - 2026-12-25
 
 Initial public release of CZ-NM (GPU-native Global, Regional, Historic & Sub-km LES atmospheric model).

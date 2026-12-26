@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.platform_paths import configure_cuda_env
 configure_cuda_env()
 import cupy as cp
+from src.gpu_backend import compile_raw_module_file
 
 
 def build_grid(n_cube: int = 256, halo: int = 3, out_path: str | None = None) -> str:
@@ -21,13 +22,11 @@ def build_grid(n_cube: int = 256, halo: int = 3, out_path: str | None = None) ->
     if out_path is None:
         out_path = f"grid_c{n_cube}.bin"
 
-    nvrtc_opts = (
-        "-std=c++17",
-        f"-I{os.path.abspath('src')}",
-        f"-DN_CUBE_CONFIG={n_cube}",
+    mod = compile_raw_module_file(
+        "src/grid_halo.cu",
+        include_dirs=(os.path.abspath("src"),),
+        defines=(f"-DN_CUBE_CONFIG={n_cube}",),
     )
-    with open("src/grid_halo.cu", "r", encoding="utf-8") as f:
-        mod = cp.RawModule(code=f.read(), options=nvrtc_opts)
     init_grid_k = mod.get_function("init_grid_kernel")
 
     d_lon     = cp.zeros(total_2d, dtype=cp.float32)

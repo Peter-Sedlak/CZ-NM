@@ -56,12 +56,35 @@ __device__ inline float calc_desat_dt(float t_k, float esat) {
     return esat * (17.67f * 243.5f) / (denom * denom);
 }
 
-__device__ inline float calc_f_snow_regional(float sn_h, float fw) {
+__device__ inline float calc_f_snow_regional(
+    float sn_h,
+    float fw,
+    float snoalb_val = 0.78f,
+    float urb_f = 0.0f
+) {
     float h = fmaxf(sn_h, 0.0f);
-    float fwc = fminf(fmaxf(fw, 0.0f), 1.0f);
-    float h_crit = 0.05f * (1.0f + 1.5f * fwc); // 5 cm bare -> 12.5 cm dense forest
-    float f_snow_max = 1.0f - 0.25f * fwc;      // 1.00 bare -> 0.75 dense forest
+    if (h <= 1.0e-5f) return 0.0f;
+    float fwc  = fminf(fmaxf(fw, 0.0f), 1.0f);
+    float urbc = fminf(fmaxf(urb_f, 0.0f), 0.95f);
+    // Physical subgrid canopy & complex-terrain snow-cover fraction (ECMWF HTESSEL / CLM5 / Noah-MP):
+    // - Flat bare plains (fw=0, snoalb~0.80): h_crit = 10 cm (HTESSEL standard), f_snow_max = 1.00.
+    // - Forested & Alpine terrain (protruding canopies, rocky ridges, sunny slopes inferred from f_woody
+    //   and MODIS SNOALB): larger h_crit (20-35 cm) and lower f_snow_max so unclamped canopy/bare tiles
+    //   warm freely above 0 C in winter sunshine instead of clamping composite T_skin to 0 C.
+    float terrain_mask = fminf(fmaxf((0.80f - snoalb_val) / 0.55f, 0.0f), 1.0f);
+    float canopy_mask  = fmaxf(fwc, 0.75f * terrain_mask);
+    float h_crit       = 0.10f * (1.0f + 2.5f * canopy_mask + 1.0f * urbc);
+    float f_snow_max   = (1.0f - 0.62f * canopy_mask) * (1.0f - 0.50f * urbc);
+    f_snow_max         = fminf(fmaxf(f_snow_max, 0.15f), 1.0f);
     return fminf(fmaxf(tanhf(h / h_crit), 0.0f), f_snow_max);
+}
+
+__device__ inline float calc_f_snow_max_regional(float fw, float snoalb_val = 0.78f, float urb_f = 0.0f) {
+    float fwc  = fminf(fmaxf(fw, 0.0f), 1.0f);
+    float urbc = fminf(fmaxf(urb_f, 0.0f), 0.95f);
+    float terrain_mask = fminf(fmaxf((0.80f - snoalb_val) / 0.55f, 0.0f), 1.0f);
+    float canopy_mask  = fmaxf(fwc, 0.75f * terrain_mask);
+    return fminf(fmaxf((1.0f - 0.62f * canopy_mask) * (1.0f - 0.50f * urbc), 0.15f), 1.0f);
 }
 
 /**
@@ -162,7 +185,11 @@ __global__ void kernel_surface_layer_monin_obukhov(
     // Snow cover fraction (land) & Arctic/Northern sea-ice fraction (L12, ocean T <= -1.3..-2.1 C)
     float sn_h = snow_h[idx];
     float fw = (f_woody_in != nullptr) ? f_woody_in[idx] : 0.0f;
-    float f_snow = (fland >= 0.5f) ? calc_f_snow_regional(sn_h, fw) : 0.0f;
+    float urb_f = (urb_frac_in != nullptr && fland >= 0.5f) ? fminf(fmaxf(urb_frac_in[idx], 0.0f), 0.95f) : 0.0f;
+    float snoalb_max = (snoalb_in != nullptr)
+                     ? fminf(fmaxf(snoalb_in[idx], 0.25f), 0.85f)
+                     : fminf(fmaxf((1.0f - urb_f) * (0.78f - 0.36f * fw) + urb_f * 0.48f, 0.32f), 0.82f);
+    float f_snow = (fland >= 0.5f) ? calc_f_snow_regional(sn_h, fw, snoalb_max, urb_f) : 0.0f;
     float f_sice = (fland < 0.5f) ? fminf(fmaxf((271.85f - t_skin) / 0.80f, 0.0f), 1.0f) : 0.0f;
     float f_frozen_sfc = fmaxf(f_snow, f_sice);
 
@@ -322,20 +349,14 @@ __global__ void kernel_surface_layer_monin_obukhov(
     float lai   = (fland > 0.5f) ? fmaxf(lai_in[idx], 0.1f) : 0.0f;
 
     float rs_min = (rs_min_in != nullptr) ? fminf(fmaxf(rs_min_in[idx], 45.0f), 600.0f) : 85.0f;
-    float urb_f  = (urb_frac_in != nullptr && fland >= 0.5f) ? fminf(fmaxf(urb_frac_in[idx], 0.0f), 0.95f) : 0.0f;
 
     float alb_bare_base = (albedo_bare_in != nullptr) ? fminf(fmaxf(albedo_bare_in[idx], 0.08f), 0.42f) : 0.18f;
     float sm0_rel = fminf(fmaxf(soil_theta_liq[idx] / th_sat, 0.0f), 1.0f);
     float albedo_bare = fminf(fmaxf(alb_bare_base - 0.015f * (1.0f - vfrac) * sm0_rel, 0.10f), 0.42f);
-    // Spatial SNOALB cap + canopy masking (avoids flat 0.84 snow albedo over dark forests and cities!)
-    float snoalb_max = (snoalb_in != nullptr)
-                     ? fminf(fmaxf(snoalb_in[idx], 0.25f), 0.85f)
-                     : fminf(fmaxf((1.0f - urb_f) * (0.78f - 0.36f * fw) + urb_f * 0.48f, 0.32f), 0.82f);
-    float albedo_sn_raw = fminf(snow_albedo[idx], snoalb_max);
-    // Only apply explicit canopy snow masking when snoalb_in is NOT already MODIS-masked
-    float albedo_sn = (snoalb_in != nullptr)
-                    ? albedo_sn_raw
-                    : ((1.0f - 0.55f * fw) * albedo_sn_raw + 0.55f * fw * 0.26f);
+    // Recover open-snow-tile max albedo consistent with MODIS SNOALB at f_snow = f_snow_max (zero double-masking)
+    float f_snow_max_a = calc_f_snow_max_regional(fw, snoalb_max, urb_f);
+    float alb_sn_tile_cap = fminf(fmaxf((snoalb_max - (1.0f - f_snow_max_a) * albedo_bare) / fmaxf(f_snow_max_a, 0.15f), 0.45f), 0.85f);
+    float albedo_sn = fminf(snow_albedo[idx], alb_sn_tile_cap);
     float albedo_eff = (1.0f - f_snow) * albedo_bare + f_snow * albedo_sn;
     if (fland < 0.5f) {
         // L12: Open ocean (0.08) smoothly blended with sea ice (0.65)
@@ -609,8 +630,10 @@ __global__ void kernel_lsm_soil_and_snow(
     float snoalb_max = (snoalb_in != nullptr)
                      ? fminf(fmaxf(snoalb_in[idx], 0.25f), 0.85f)
                      : fminf(fmaxf((1.0f - urb_f) * (0.78f - 0.36f * fw) + urb_f * 0.48f, 0.32f), 0.82f);
-    sn_alb = fminf(sn_alb, snoalb_max);
-    float f_snow = calc_f_snow_regional(sn_h, fw);
+    float f_snow_max_l = calc_f_snow_max_regional(fw, snoalb_max, urb_f);
+    float alb_sn_tile_max = fminf(fmaxf((snoalb_max - (1.0f - f_snow_max_l) * 0.15f) / fmaxf(f_snow_max_l, 0.15f), 0.45f), 0.85f);
+    sn_alb = fminf(sn_alb, alb_sn_tile_max);
+    float f_snow = calc_f_snow_regional(sn_h, fw, snoalb_max, urb_f);
     bool has_snow_state = (snow_t != nullptr && snow_liq != nullptr);
     float t_sn = has_snow_state ? fminf(fmaxf(snow_t[idx], 180.0f), 273.15f) : fminf(t_skin, 273.15f);
     float w_sn_liq = has_snow_state ? fmaxf(snow_liq[idx], 0.0f) : 0.0f;
@@ -688,17 +711,19 @@ __global__ void kernel_lsm_soil_and_snow(
 
     t_skin += fminf(fmaxf(delta_tsk, -5.0f), 5.0f);
 
-    // Snowpack melt check: true two-tile fractional snowmelt (ECMWF HTESSEL / Noah-MP).
-    // Only the snow-covered fraction f_snow is capped at 273.15 K and absorbs the excess
-    // surface energy flux evaluated at 273.15 K (excluding c_skin/dt so steady-state
-    // T_skin = (1 - f_snow)*T_eq + f_snow*273.15 is strictly independent of timestep dt).
+    // Snowpack melt check: true two-tile fractional snowmelt (ECMWF HTESSEL / ICON TERRA / Noah-MP).
+    // 1. Evaluate melt energy strictly on the snow tile (using snow-tile albedo sn_alb, NOT bare/canopy
+    //    SW absorption!) so solar energy absorbed by dark forest canopies & exposed slopes warms T_skin
+    //    freely above 0 C instead of being stolen to melt snow and clamp composite T_skin to 0 C.
+    // 2. Only the open snow-covered fraction f_snow is capped at 273.15 K (independent of timestep dt).
     float e_warm_sn = 0.0f;
     float melt_pack_mm = 0.0f;
     if (swe > 0.0f && t_skin > 273.15f) {
         float t_tent = t_skin;
         float f_melt_eff = fminf(fmaxf(f_snow, 0.005f), 1.0f);
-        float f_at_melt = fmaxf(f_res + g_tot * (t_skin_prev - 273.15f), 0.0f);
-        float q_melt_avail = fminf(f_melt_eff * f_at_melt, (t_tent - 273.15f) * eff_cap); // W/m^2 on snow tile
+        float sw_bare_excess = fmaxf((sn_alb - alb_eff) * fmaxf(swdown[idx], 0.0f), 0.0f);
+        float f_at_melt_sn = fmaxf(f_res - sw_bare_excess + g_tot * (t_skin_prev - 273.15f), 0.0f);
+        float q_melt_avail = fminf(f_melt_eff * f_at_melt_sn, (t_tent - 273.15f) * eff_cap); // W/m^2 on snow tile
         float e_avail = q_melt_avail * dt;
         if (has_snow_state && t_sn < 273.15f) {
             // Warm bulk snowpack to 273.15 K (cold content) before melting begins

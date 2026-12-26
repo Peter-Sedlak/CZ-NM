@@ -204,7 +204,8 @@ class CPMInflowPerturber:
         self.n_applied = 0
         self.last_u_inflow = 8.0
 
-        self._mod = cp.RawModule(code=_CPM_CUDA_SRC, options=("-std=c++17",))
+        from src.gpu_backend import compile_raw_module
+        self._mod = compile_raw_module(_CPM_CUDA_SRC)
         self._kernel = self._mod.get_function("kernel_apply_cpm_inflow")
         self._threads = (16, 16)
         self._blocks = ((self.nx + 15) // 16, (self.ny + 15) // 16)

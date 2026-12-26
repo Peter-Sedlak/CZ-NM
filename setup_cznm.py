@@ -61,23 +61,32 @@ def _free_gb(path: Path) -> str:
 
 def check_environment() -> bool:
     print("=" * 76)
-    print("  CZ-NM ENVIRONMENT & GPU CHECK")
+    print("  CZ-NM ENVIRONMENT & GPU CHECK (NVIDIA CUDA / AMD ROCm)")
     print("=" * 76)
     print(f"  Python : {sys.version.split()[0]} ({sys.executable})")
 
     sys.path.insert(0, str(REPO_ROOT / "Regional"))
     from src.platform_paths import configure_cuda_env
-    cuda_path, cuda_inc = configure_cuda_env()
-    print(f"  CUDA   : {cuda_path or 'NOT DETECTED (set CUDA_PATH)'} | include: {cuda_inc or 'missing'}")
+    from src.gpu_backend import configure_rocm_env, detect_gpu_info
 
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"],
-            text=True, stderr=subprocess.DEVNULL, timeout=4,
-        ).strip().splitlines()[0]
-        print(f"  GPU    : {out}")
-    except Exception:
-        print("  GPU    : nvidia-smi unavailable")
+    gpu = detect_gpu_info()
+    if gpu["vendor"] == "amd":
+        rocm_path, rocm_inc = configure_rocm_env()
+        print(f"  ROCm   : {rocm_path or 'NOT DETECTED (install ROCm on Linux)'} | include: {rocm_inc or 'missing'}")
+    else:
+        cuda_path, cuda_inc = configure_cuda_env()
+        print(f"  CUDA   : {cuda_path or 'NOT DETECTED (set CUDA_PATH)'} | include: {cuda_inc or 'missing'}")
+
+    if gpu["detected"]:
+        arch_s = f" ({gpu['arch']})" if gpu.get("arch") else ""
+        print(f"  GPU    : {gpu['name']}{arch_s} [{gpu['backend']}] | {gpu['free_gib']}/{gpu['total_gib']} GiB free")
+        if gpu.get("needs_hsa_override"):
+            ov = gpu.get("hsa_override_recommended", "10.3.0")
+            cur_ov = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "")
+            status = "SET" if cur_ov else "NOT SET"
+            print(f"  ROCm   : RDNA2 consumer GPU detected -> export HSA_OVERRIDE_GFX_VERSION={ov} ({status})")
+    else:
+        print("  GPU    : No NVIDIA (nvidia-smi) or AMD (rocm-smi/rocminfo) GPU detected")
 
     missing = []
     for mod, pip_name in REQUIRED_PKGS:
@@ -85,8 +94,13 @@ def check_environment() -> bool:
             importlib.import_module(mod)
             print(f"  [OK]      {mod}")
         except Exception:
-            print(f"  [MISSING] {mod}  (install: pip install {pip_name})")
-            missing.append(pip_name)
+            if mod == "cupy" and gpu["vendor"] == "amd":
+                hint = "cupy-rocm-6-x (or run ./setup_linux.sh --backend rocm)"
+                print(f"  [MISSING] {mod}  (install: {hint})")
+                missing.append("cupy-rocm-6-x")
+            else:
+                print(f"  [MISSING] {mod}  (install: pip install {pip_name})")
+                missing.append(pip_name)
 
     if missing:
         print(f"\n  Missing packages detected. Install with:\n    pip install {' '.join(missing)}")

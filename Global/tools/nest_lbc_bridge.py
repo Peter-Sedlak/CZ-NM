@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 import cupy as cp
+from src.gpu_backend import compile_raw_module, compile_raw_module_file
 import numpy as np
 
 
@@ -451,17 +452,18 @@ class GlobalNestLBCBridge:
         self.d_lam_sina = cp.asarray(sina)
 
     def _compile_cuda(self) -> None:
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{self.global_src_dir}",
+        defines = (
             f"-DN_CUBE_CONFIG={self.n_cube}",
             "-DNZ_CONFIG=90",
         )
-        self.mod = cp.RawModule(code=NEST_BRIDGE_CUDA, options=nvrtc_opts)
+        self.mod = compile_raw_module(NEST_BRIDGE_CUDA, include_dirs=(self.global_src_dir,), defines=defines)
         self.k_lbc = self.mod.get_function("kernel_global_to_lambert_lbc")
 
-        with open(self.global_src_dir / "post_interp.cu", "r", encoding="utf-8") as f:
-            post_mod = cp.RawModule(code=f.read(), options=nvrtc_opts)
+        post_mod = compile_raw_module_file(
+            self.global_src_dir / "post_interp.cu",
+            include_dirs=(self.global_src_dir,),
+            defines=defines,
+        )
         self.k_reconstruct_wind = post_mod.get_function("reconstruct_wind_kernel")
 
     def export_frame(

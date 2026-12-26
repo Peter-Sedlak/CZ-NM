@@ -44,17 +44,13 @@ class DycoreEngine:
         self._allocate_buffers()
 
     def _init_cuda(self):
-        # Strict IEEE 754 precision: NO --use_fast_math, standard NVRTC options
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{self.src_dir}",
-            *NVRTC_DEFINES,
+        from src.gpu_backend import backend_name, compile_raw_module_file
+        print(f"Compiling dycore_rk3_hevi.cu via {backend_name()} (Strict IEEE 754, NO --fast-math)...")
+        self.mod = compile_raw_module_file(
+            self.src_dir / "dycore_rk3_hevi.cu",
+            include_dirs=(self.src_dir,),
+            defines=NVRTC_DEFINES,
         )
-        print("Compiling dycore_rk3_hevi.cu via NVRTC (Strict IEEE 754, NO --fast-math)...")
-        with open(self.src_dir / "dycore_rk3_hevi.cu", "r", encoding="utf-8") as f:
-            code = f.read()
-
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
         self.k_slow = self.mod.get_function("kernel_slow_tendencies")
         self.k_slow_3d = self.mod.get_function("kernel_slow_tendencies_3d")
         self.k_save_base_3d = self.mod.get_function("kernel_save_rk3_base_3d")

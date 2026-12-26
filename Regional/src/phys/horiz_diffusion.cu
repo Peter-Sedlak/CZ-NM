@@ -427,10 +427,10 @@ __global__ void kernel_horiz_diff_theta_z(
 
 #if CZNM_BF16_LEVEL >= 1
 __global__ void kernel_horiz_diff_2d_scalar_bf16(
-    const __nv_bfloat16* __restrict__ phi_in,
+    const cznm_bf16_t* __restrict__ phi_in,
     const aux_t* __restrict__ kmh_coeff,
     const float* __restrict__ msft,
-    __nv_bfloat16* __restrict__ phi_out,
+    cznm_bf16_t* __restrict__ phi_out,
     float dt,
     float dx,
     float dy,
@@ -448,8 +448,8 @@ __global__ void kernel_horiz_diff_2d_scalar_bf16(
     if (i < 0 || i >= NX || j < 0 || j >= NY) {
         for (int k = 0; k < NZ; ++k) {
             int idx = k * TOTAL_2D + col_2d;
-            float val = __bfloat162float(phi_in[idx]);
-            phi_out[idx] = __float2bfloat16((clip_nonneg != 0) ? fmaxf(val, 0.0f) : val);
+            float val = cznm_bf16_to_f32(phi_in[idx]);
+            phi_out[idx] = cznm_f32_to_bf16((clip_nonneg != 0) ? fmaxf(val, 0.0f) : val);
         }
         return;
     }
@@ -485,11 +485,11 @@ __global__ void kernel_horiz_diff_2d_scalar_bf16(
         float kc_n = (is_scalar != 0) ? fminf(km_n / SMAG_PRT, cap_n) : km_n;
         float kc_s = (is_scalar != 0) ? fminf(km_s / SMAG_PRT, cap_s) : km_s;
 
-        float pc = __bfloat162float(phi_in[idx]);
-        float pe = __bfloat162float(phi_in[off + col_ip]);
-        float pw = __bfloat162float(phi_in[off + col_im]);
-        float pn = __bfloat162float(phi_in[off + col_jp]);
-        float ps = __bfloat162float(phi_in[off + col_jm]);
+        float pc = cznm_bf16_to_f32(phi_in[idx]);
+        float pe = cznm_bf16_to_f32(phi_in[off + col_ip]);
+        float pw = cznm_bf16_to_f32(phi_in[off + col_im]);
+        float pn = cznm_bf16_to_f32(phi_in[off + col_jp]);
+        float ps = cznm_bf16_to_f32(phi_in[off + col_jm]);
 
         float ke = 0.5f * (kc + kc_e);
         float kw = 0.5f * (kc + kc_w);
@@ -503,7 +503,7 @@ __global__ void kernel_horiz_diff_2d_scalar_bf16(
         if (clip_nonneg != 0) {
             pnew = fmaxf(pnew, 0.0f);
         }
-        phi_out[idx] = __float2bfloat16(pnew);
+        phi_out[idx] = cznm_f32_to_bf16(pnew);
     }
 }
 #endif

@@ -1,6 +1,6 @@
 # CZ-NM — GPU-Native Global, Regional & LES Atmospheric Model
 
-CZ-NM is a CUDA/Python numerical weather prediction (NWP) and large-eddy simulation (LES) model designed to run end-to-end on a single consumer NVIDIA GPU. It spans global cubed-sphere forecasts, relocatable mesoscale/convection-permitting domains, and multi-tier sub-kilometer LES nests, outputting standard CF/WRF-compatible NetCDF4 (`.nc`) files for your own visualization tools (ParaView, PyVista, Panoply, MetPy, etc.).
+CZ-NM is a GPU-native CUDA/HIP + Python numerical weather prediction (NWP) and large-eddy simulation (LES) model designed to run end-to-end on a single consumer **NVIDIA (CUDA)** or **AMD Radeon (Linux ROCm/HIP)** GPU. It spans global cubed-sphere forecasts, relocatable mesoscale/convection-permitting domains, and multi-tier sub-kilometer LES nests, outputting standard CF/WRF-compatible NetCDF4 (`.nc`) files for your own visualization tools (ParaView, PyVista, Panoply, MetPy, etc.).
 
 ## Components
 
@@ -29,6 +29,8 @@ All static datasets download and cache automatically into your configured `stati
 
 ## Quick Start
 
+### Windows (NVIDIA CUDA 12.x)
+
 ```bash
 # 0. Clone the repository (recommended over browser ZIP download)
 git clone https://github.com/helipocitac/CZ-NM.git
@@ -37,15 +39,35 @@ cd CZ-NM
 # 1. Install dependencies (Python 3.10+, CUDA 12.x toolkit + CuPy)
 pip install -r requirements.txt
 
-# 2. Interactive setup: verify GPU, choose storage directories (outputs/LBCs/static cache),
+# 2. Verify GPU backend & all kernels (~15 s)
+python tools/verify_gpu_backend.py
+
+# 3. Interactive setup: verify GPU, choose storage directories (outputs/LBCs/static cache),
 #    and optionally pre-download MODIS / Global static assets
 python setup_cznm.py
 
-# 3. Launch CZ-NM Studio (interactive map, VRAM & runtime calculator, script launcher)
+# 4. Launch CZ-NM Studio (interactive map, VRAM & runtime calculator, script launcher)
 python cznm_studio.py
 ```
 
-See [TUTORIAL.md](TUTORIAL.md) for step-by-step CLI examples (Global, Regional, Historic, and nested LES), and [CHANGELOG.md](CHANGELOG.md) for release notes.
+### Linux (NVIDIA CUDA & AMD Radeon ROCm / HIP)
+
+```bash
+git clone https://github.com/helipocitac/CZ-NM.git
+cd CZ-NM
+
+# Auto-detects NVIDIA CUDA or AMD ROCm, installs matching CuPy wheel,
+# auto-configures HSA_OVERRIDE_GFX_VERSION=10.3.0 for RX 6600/6700 (gfx1032/gfx1031),
+# creates activate_cznm.sh, and runs a GPU kernel self-test:
+chmod +x setup_linux.sh
+./setup_linux.sh              # or: ./setup_linux.sh --backend rocm  /  --backend cuda
+
+source ./activate_cznm.sh
+python tools/verify_gpu_backend.py
+python cznm_studio.py
+```
+
+See [TUTORIAL.md](TUTORIAL.md) for step-by-step CLI examples (Global, Regional, Historic, nested LES, and AMD Radeon / RX 6600 notes), and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Benchmarks (NVIDIA RTX 4070 SUPER 12 GB, Pure FP32 unless noted)
 
@@ -79,10 +101,15 @@ See [TUTORIAL.md](TUTORIAL.md) for step-by-step CLI examples (Global, Regional, 
 - **No bundled visualization suite:** Outputs are standard CF/WRF-style NetCDF4 files intended for external tools (Panoply, ParaView, PyVista, Vapor, Python/xarray/Cartopy).
 - **Single-GPU only:** Multi-GPU MPI domain decomposition is not implemented.
 
-## Platform Support & Roadmap
+## Platform & GPU Support
 
-- **Currently tested:** Windows + NVIDIA CUDA 12.x (`RTX 4070 SUPER 12 GB`).
-- **Coming soon:** Full Linux support and AMD Radeon (ROCm / HIP) GPU support.
+| Platform / GPU | Status | Notes |
+|---|---|---|
+| **Windows + NVIDIA (CUDA 12.x)** | Tested | RTX 20/30/40/50 series (`cupy-cuda12x`). Verified on RTX 4070 SUPER 12 GB. |
+| **Linux + NVIDIA (CUDA 12.x)** | Supported | Native Ubuntu/Fedora/Arch (`./setup_linux.sh --backend cuda`). ~0.6 GiB extra free VRAM vs Windows WDDM. |
+| **Linux + AMD Radeon (ROCm / HIP)** | Supported | RX 6000 (RDNA2), RX 7000 (RDNA3), RX 9000 (RDNA4), Radeon PRO & Instinct (Wave32 & Wave64). Uses zero `rocBLAS`/`hipFFT` in model loops. Consumer RDNA2 (`RX 6600 / gfx1032`, `RX 6700 XT / gfx1031`) auto-configured via `HSA_OVERRIDE_GFX_VERSION=10.3.0`. |
+| **Windows WSL2 + AMD Radeon** | RDNA3 / RDNA4 only | AMD's WSL2 driver supports RX 7000 / RX 9000 inside Ubuntu WSL2; RDNA2 (`RX 6600`) requires native Linux (dual-boot or external SSD). |
+| **Native Windows + AMD Radeon** | Not supported | Prebuilt `cupy-rocm` wheels are Linux-only. |
 
 ## Reporting Bugs & Feedback
 

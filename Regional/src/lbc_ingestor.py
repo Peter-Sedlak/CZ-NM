@@ -279,8 +279,8 @@ class LBCIngestor:
         return keyframes
 
     def _compile_cuda(self):
-        nvrtc_opts = ("-std=c++17", f"-I{self.src_dir}", *NVRTC_DEFINES)
-        self.mod = cp.RawModule(code=LBC_INTERP_CUDA, options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module
+        self.mod = compile_raw_module(LBC_INTERP_CUDA, include_dirs=(self.src_dir,), defines=NVRTC_DEFINES)
         self.k_interp_rim = self.mod.get_function("kernel_interpolate_lbc_rim_5vars")
         self.k_interp_hydro_rim = self.mod.get_function("kernel_interpolate_lbc_rim_6hydro")
         self.k_interp_top = self.mod.get_function("kernel_interpolate_lbc_top_uv")

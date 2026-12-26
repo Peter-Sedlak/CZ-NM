@@ -580,7 +580,9 @@ function recalcRegional() {
   const maxSide = Math.max(64, Math.floor(Math.sqrt((maxCellsM * 1e6) / nz)) - 6);
   updateVramUi(fp32Gb, prec === 1 ? bf16Gb : fp32Gb, cellsM, diskGb, `${fmtDuration(wallSec)} (${rtEst.toFixed(1)}× RT)`, `~${maxSide}×${maxSide}×${nz}`);
 
-  const hdr = isWindows ? ['@echo off', `set "CZNM_BF16_LEVEL=${prec}"`, ''] : ['#!/usr/bin/env bash', 'set -euo pipefail', `export CZNM_BF16_LEVEL=${prec}`, ''];
+  const hdr = isWindows ? ['@echo off', `set "CZNM_BF16_LEVEL=${prec}"`, ''] : ['#!/usr/bin/env bash', 'set -euo pipefail', `export CZNM_BF16_LEVEL=${prec}`];
+  if (!isWindows && gpuHsaOverride) hdr.push(`export HSA_OVERRIDE_GFX_VERSION=${gpuHsaOverride}`);
+  if (!isWindows) hdr.push('');
   const sep = isWindows ? '\\' : '/';
   const outFlag = outUnit === 'sec' ? `--out_interval_sec ${outCad}` : `--out_interval_min ${outCad}`;
   const compFlag = noComp ? ' --no_compress' : '';
@@ -655,7 +657,9 @@ function recalcGlobal() {
 
   const sep = isWindows ? '\\' : '/';
   const initNpz = nc===160 ? `output${sep}initial_analysis.npz` : `output${sep}initial_analysis_c${nc}.npz`;
-  const lines = isWindows ? ['@echo off', 'cd /d Global', ''] : ['#!/usr/bin/env bash', 'set -euo pipefail', 'cd Global', ''];
+  const lines = isWindows ? ['@echo off', 'cd /d Global', ''] : ['#!/usr/bin/env bash', 'set -euo pipefail'];
+  if (!isWindows && gpuHsaOverride) lines.push(`export HSA_OVERRIDE_GFX_VERSION=${gpuHsaOverride}`);
+  if (!isWindows) lines.push('cd Global', '');
   let ing = `python -u tools${sep}ingest_analysis.py --ncube ${nc} --source ${src} --cycle ${cyc} --out ${initNpz}`;
   if (dateStr && dateStr.toLowerCase() !== 'auto') ing += ` --date ${dateStr}`;
   if (!useOisst) ing += ' --no_oisst';
@@ -667,11 +671,13 @@ function recalcGlobal() {
 }
 
 async function savePaths() {
+  const token = document.querySelector('meta[name="cznm-token"]')?.content || '';
+  if (!token) { document.getElementById('pathSaveMsg').textContent = 'Run via python cznm_studio.py (missing security token).'; return; }
   const msg = document.getElementById('pathSaveMsg');
   msg.textContent = 'Saving...';
   try {
     const r = await fetch('/api/paths', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-CZNM-Token': token},
       body: JSON.stringify({
         output_root: document.getElementById('cfgOutRoot').value.trim(),
         lbc_root: document.getElementById('cfgLbcRoot').value.trim(),
@@ -694,14 +700,18 @@ function downloadScript() {
   a.click();
 }
 async function launchLocal(runNow) {
+  const token = document.querySelector('meta[name="cznm-token"]')?.content || '';
+  if (!token) { alert('Security token missing — open CZ-NM Studio through http://127.0.0.1:5058/.'); return; }
   const name = currentMode==='regional' ? (document.getElementById('tag').value||'custom') : `global_c${document.getElementById('ncubeSlider').value}`;
   try {
-    const resp = await fetch('/api/launch', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ job_name: name, script_text: document.getElementById('cmdOut').textContent, run_now: runNow }) });
+    const resp = await fetch('/api/launch', { method:'POST', headers:{'Content-Type':'application/json', 'X-CZNM-Token': token}, body: JSON.stringify({ job_name: name, script_text: document.getElementById('cmdOut').textContent, run_now: runNow }) });
     const data = await resp.json();
     if (data.ok) alert(`Saved to ${data.saved} and launched!`);
     else alert('Error: ' + data.error);
   } catch (e) { alert('Start the local server with: python cznm_studio.py'); }
 }
+
+let gpuHsaOverride = '';
 
 async function refreshInfo() {
   try {
@@ -713,13 +723,20 @@ async function refreshInfo() {
     prebuiltGlobal = info.prebuilt_global || [];
     document.getElementById('regDate').value = utcDate;
     document.getElementById('regInit').value = defCycle;
+    // Linux X11/Wayland uses ~0.6 GiB desktop VRAM vs ~1.2 GiB Windows WDDM
+    if (!isWindows) {
+      document.getElementById('wddmRes').value = '0.6';
+    }
     if (info.gpu && info.gpu.detected) {
-      document.getElementById('gpuAutoBadge').textContent = `${info.gpu.name} · ${info.gpu.free_gib}/${info.gpu.total_gib} GiB free`;
+      const bk = info.gpu.backend ? ` [${info.gpu.backend}${info.gpu.arch ? ' · ' + info.gpu.arch : ''}]` : '';
+      document.getElementById('gpuAutoBadge').textContent = `${info.gpu.name}${bk} · ${info.gpu.free_gib}/${info.gpu.total_gib} GiB free`;
       const sel = document.getElementById('gpuSelect');
       const rounded = info.gpu.total_gib > 20 ? '24' : (info.gpu.total_gib > 14 ? '16' : (info.gpu.total_gib > 10 ? '12' : '8'));
       sel.value = rounded;
+      gpuHsaOverride = info.gpu.needs_hsa_override ? (info.gpu.hsa_override_recommended || '10.3.0') : '';
     } else {
       document.getElementById('gpuAutoBadge').textContent = 'GPU undetected (select VRAM)';
+      gpuHsaOverride = '';
     }
     if (info.paths) {
       document.getElementById('cfgOutRoot').value = info.paths.output_root || '';

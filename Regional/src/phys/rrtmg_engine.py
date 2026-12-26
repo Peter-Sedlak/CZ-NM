@@ -94,16 +94,8 @@ class RRTMGEngine:
         phys_dir = Path(__file__).parent
         src_dir = phys_dir.parent
         cuda_file = phys_dir / "rrtmg_radiation.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            f"-I{phys_dir}",
-            *NVRTC_DEFINES,
-        )
-        with open(cuda_file, "r", encoding="utf-8") as f:
-            code = f.read()
-
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module_file
+        self.mod = compile_raw_module_file(cuda_file, include_dirs=(src_dir, phys_dir), defines=NVRTC_DEFINES)
         self.k_rrtmg = self.mod.get_function("kernel_rrtmg_radiation")
         self.k_apply_tendency = self.mod.get_function("kernel_rrtmg_apply_tendency")
         self.k_precompute_topo = self.mod.get_function("kernel_precompute_topo_radiation")

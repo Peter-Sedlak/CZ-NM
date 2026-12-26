@@ -154,9 +154,8 @@ def build_copernicus_static(
         has_icon_ref = True
     else:
         print(f"Computing Lambert Conformal metrics on GPU for profile '{PROFILE}' ({NX}x{NY}x{NZ}, dx={DX:.0f}m)...")
-        nvrtc_lam = ("-std=c++17", f"-I{src_dir}", *NVRTC_DEFINES)
-        with open(src_dir / "grid_lambert.cu", "r", encoding="utf-8") as f:
-            mod_lam = cp.RawModule(code=f.read(), options=nvrtc_lam)
+        from src.gpu_backend import compile_raw_module_file
+        mod_lam = compile_raw_module_file(src_dir / "grid_lambert.cu", include_dirs=(src_dir,), defines=NVRTC_DEFINES)
         k_lam = mod_lam.get_function("compute_lambert_metrics")
         d_lat = cp.zeros(TOTAL_2D, dtype=cp.float32)
         d_lon = cp.zeros(TOTAL_2D, dtype=cp.float32)
@@ -362,9 +361,8 @@ def build_copernicus_static(
         fr_new = (w_rim * fr_new + (1.0 - w_rim) * fr_icon).astype(np.float32)
 
     # Run grid_static.cu on GPU for Shuman anti-aliasing, 4th-order slopes, z0, and 3D hybrid heights
-    nvrtc_opts = ("-std=c++17", f"-I{src_dir}", *NVRTC_DEFINES)
-    with open(src_dir / "grid_static.cu", "r", encoding="utf-8") as f:
-        mod = cp.RawModule(code=f.read(), options=nvrtc_opts)
+    from src.gpu_backend import compile_raw_module_file
+    mod = compile_raw_module_file(src_dir / "grid_static.cu", include_dirs=(src_dir,), defines=NVRTC_DEFINES)
     k_filter = mod.get_function("kernel_filter_terrain_step")
     k_derivs = mod.get_function("kernel_compute_terrain_derivatives")
     k_sleve  = mod.get_function("kernel_compute_3d_sleve_heights")

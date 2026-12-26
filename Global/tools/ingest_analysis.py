@@ -63,9 +63,11 @@ def smooth_c160_topography(h_topo_raw, landmask=None):
     """
     try:
         import cupy as cp
-        opts = ("-std=c++17", f"-I{os.path.abspath('src')}", f"-DN_CUBE_CONFIG={N_CUBE}", f"-DNZ_CONFIG={NZ}")
-        mod_surf = cp.RawModule(code=open("src/surface_module.cu", encoding="utf-8").read(), options=opts)
-        mod_grid = cp.RawModule(code=open("src/grid_halo.cu", encoding="utf-8").read(), options=opts)
+        from src.gpu_backend import compile_raw_module_file
+        defs = (f"-DN_CUBE_CONFIG={N_CUBE}", f"-DNZ_CONFIG={NZ}")
+        src_dir = os.path.abspath("src")
+        mod_surf = compile_raw_module_file("src/surface_module.cu", include_dirs=(src_dir,), defines=defs)
+        mod_grid = compile_raw_module_file("src/grid_halo.cu", include_dirs=(src_dir,), defines=defs)
         smooth_oro_k = mod_surf.get_function("smooth_orography_kernel")
         halo_scalar_3d_k = mod_grid.get_function("halo_scalar_3d_kernel")
 
@@ -96,10 +98,12 @@ def balance_initial_divergence_gpu(ps_np, ua_np, ub_np, A_half_np, B_half_np, n_
     """
     try:
         import cupy as cp
+        from src.gpu_backend import compile_raw_module, compile_raw_module_file
         print("Balancing initial atmospheric column mass divergence on GPU...")
-        opts = ("-std=c++17", f"-I{os.path.abspath('src')}", f"-DN_CUBE_CONFIG={N_CUBE}", f"-DNZ_CONFIG={NZ}")
-        mod_grid = cp.RawModule(code=open("src/grid_halo.cu", encoding="utf-8").read(), options=opts)
-        mod_dycore = cp.RawModule(code=open("src/dycore_hydro.cu", encoding="utf-8").read(), options=opts)
+        defs = (f"-DN_CUBE_CONFIG={N_CUBE}", f"-DNZ_CONFIG={NZ}")
+        src_dir = os.path.abspath("src")
+        mod_grid = compile_raw_module_file("src/grid_halo.cu", include_dirs=(src_dir,), defines=defs)
+        mod_dycore = compile_raw_module_file("src/dycore_hydro.cu", include_dirs=(src_dir,), defines=defs)
         bal_kernel_code = """
         #include "common.cuh"
         extern "C" __global__ void apply_div_balance_step_kernel(
@@ -124,7 +128,7 @@ def balance_initial_divergence_gpu(ps_np, ua_np, ub_np, A_half_np, B_half_np, n_
             ub[idx3] += gamma * d_db;
         }
         """
-        mod_bal = cp.RawModule(code=bal_kernel_code, options=opts)
+        mod_bal = compile_raw_module(bal_kernel_code, include_dirs=(src_dir,), defines=defs)
 
         init_grid_k = mod_grid.get_function("init_grid_kernel")
         halo_scalar_3d_k = mod_grid.get_function("halo_scalar_3d_kernel")
@@ -788,7 +792,7 @@ def main():
                 q_iso[m_idx] = 3.0e-6  # Dry stratosphere above top moisture level
 
     elif args.source == "ecmwf":
-        datasets_sfc = cfgrib.open_datasets(sfc_file)
+        datasets_sfc = cfgrib.open_datasets(sfc_file, backend_kwargs={"indexpath": ""})
         ds_surf, ds_2m = None, None
         for ds in datasets_sfc:
             if "surface" in ds.coords:
@@ -796,7 +800,7 @@ def main():
             elif "heightAboveGround" in ds.coords:
                 ds_2m = ds
 
-        ds_pl = xr.open_dataset(pl_file, engine="cfgrib")
+        ds_pl = xr.open_dataset(pl_file, engine="cfgrib", backend_kwargs={"indexpath": ""})
         sample_bilinear_2d = make_bilinear_sampler("ecmwf")
 
         sp_model = np.exp(sample_bilinear_2d(np.log(np.maximum(ds_surf.sp.values.astype(np.float64), 10000.0)))).astype(np.float32)

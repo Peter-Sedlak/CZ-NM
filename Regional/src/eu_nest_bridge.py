@@ -537,8 +537,8 @@ class EUNestLBCBridge:
         self.d_nn_land = None
         self.d_nn_water = None
 
-        nvrtc_opts = ("-std=c++17", f"-I{self.src_dir}", *NVRTC_DEFINES)
-        self.mod = cp.RawModule(code=EU_TO_CE3KM_CUDA, options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module
+        self.mod = compile_raw_module(EU_TO_CE3KM_CUDA, include_dirs=(self.src_dir,), defines=NVRTC_DEFINES)
         self.k_lbc = self.mod.get_function("kernel_eu12_to_ce3_lbc")
         self.k_2d_stack = self.mod.get_function("kernel_eu12_to_ce3_2d_stack")
         self.k_3d_zinterp = self.mod.get_function("kernel_eu12_to_ce3_3d_zinterp")

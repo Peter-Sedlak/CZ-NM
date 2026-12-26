@@ -28,16 +28,10 @@ class StaticGeodata:
         self._init_cuda()
 
     def _init_cuda(self):
+        from src.gpu_backend import compile_raw_module_file
         src_dir = Path(__file__).parent
         cuda_file = src_dir / "grid_static.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            *NVRTC_DEFINES,
-        )
-        with open(cuda_file, "r", encoding="utf-8") as f:
-            code = f.read()
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        self.mod = compile_raw_module_file(cuda_file, include_dirs=(src_dir,), defines=NVRTC_DEFINES)
         self.k_interp = self.mod.get_function("kernel_interpolate_icon_2d")
         self.k_filter = self.mod.get_function("kernel_filter_terrain_step")
         self.k_derivs = self.mod.get_function("kernel_compute_terrain_derivatives")
@@ -57,8 +51,8 @@ class StaticGeodata:
             raise FileNotFoundError(f"Missing HSURF or FR_LAND GRIB2 in {self.data_dir}")
 
         # Load GRIB2 datasets
-        ds_h = xr.open_dataset(hsurf_files[0], engine="cfgrib")
-        ds_f = xr.open_dataset(frland_files[0], engine="cfgrib")
+        ds_h = xr.open_dataset(hsurf_files[0], engine="cfgrib", backend_kwargs={"indexpath": ""})
+        ds_f = xr.open_dataset(frland_files[0], engine="cfgrib", backend_kwargs={"indexpath": ""})
 
         lats_icon = np.ascontiguousarray(ds_h.latitude.values, dtype=np.float32)
         lons_icon = np.ascontiguousarray(ds_h.longitude.values, dtype=np.float32)

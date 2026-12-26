@@ -58,20 +58,10 @@ class LBCPipeline:
         self._init_base_state()
 
     def _init_cuda(self):
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{self.src_dir}",
-            *NVRTC_DEFINES,
-        )
-        # Load grid_lambert
-        with open(self.src_dir / "grid_lambert.cu", "r", encoding="utf-8") as f:
-            self.mod_lambert = cp.RawModule(code=f.read(), options=nvrtc_opts)
-        # Load grid_static
-        with open(self.src_dir / "grid_static.cu", "r", encoding="utf-8") as f:
-            self.mod_static = cp.RawModule(code=f.read(), options=nvrtc_opts)
-        # Load grid_lbc
-        with open(self.src_dir / "grid_lbc.cu", "r", encoding="utf-8") as f:
-            self.mod_lbc = cp.RawModule(code=f.read(), options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module_file
+        self.mod_lambert = compile_raw_module_file(self.src_dir / "grid_lambert.cu", include_dirs=(self.src_dir,), defines=NVRTC_DEFINES)
+        self.mod_static = compile_raw_module_file(self.src_dir / "grid_static.cu", include_dirs=(self.src_dir,), defines=NVRTC_DEFINES)
+        self.mod_lbc = compile_raw_module_file(self.src_dir / "grid_lbc.cu", include_dirs=(self.src_dir,), defines=NVRTC_DEFINES)
 
         self.k_metrics = self.mod_lambert.get_function("compute_lambert_metrics")
         self.k_interp_2d = self.mod_static.get_function("kernel_interpolate_icon_2d")

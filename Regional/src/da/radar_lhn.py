@@ -39,11 +39,10 @@ class RadarLHNEngine:
         self._last_advect_sec: float = 0.0
         self._steer_k_bounds: Optional[tuple[int, int]] = None
 
+        from src.gpu_backend import compile_raw_module_file
         da_dir = Path(__file__).resolve().parent
         reg_src_dir = da_dir.parent
-        nvrtc_opts = ("-std=c++17", f"-I{reg_src_dir}", *NVRTC_DEFINES)
-        code = (da_dir / "radar_lhn.cu").read_text(encoding="utf-8")
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        self.mod = compile_raw_module_file(da_dir / "radar_lhn.cu", include_dirs=(reg_src_dir,), defines=NVRTC_DEFINES)
         self.k_lhn = self.mod.get_function("kernel_radar_lhn_step")
         self.k_advect = self.mod.get_function("kernel_advect_radar_2d")
 

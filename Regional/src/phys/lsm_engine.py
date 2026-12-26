@@ -43,17 +43,12 @@ class LSMEngine:
         phys_dir = Path(__file__).parent
         src_dir = phys_dir.parent
         cuda_file = phys_dir / "lsm_surface.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            f"-I{phys_dir}",
-            f"-DCZNM_ISFTCFLX={self.isftcflx}",
-            *NVRTC_DEFINES,
+        from src.gpu_backend import compile_raw_module_file
+        self.mod = compile_raw_module_file(
+            cuda_file,
+            include_dirs=(src_dir, phys_dir),
+            defines=(f"-DCZNM_ISFTCFLX={self.isftcflx}", *NVRTC_DEFINES),
         )
-        with open(cuda_file, "r", encoding="utf-8") as f:
-            code = f.read()
-
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
         self.k_sfc_layer = self.mod.get_function("kernel_surface_layer_monin_obukhov")
         self.k_soil_diff = self.mod.get_function("kernel_lsm_soil_and_snow")
         self.k_apply_tend = self.mod.get_function("kernel_apply_surface_tendencies")
@@ -301,8 +296,12 @@ class LSMEngine:
         # whereas our composite LSM skin temperature represents (1 - f_snow)*T_bare + f_snow*T_snow.
         if t2m_init is not None:
             d_t2_init = cp.asarray(t2m_init, dtype=cp.float32).ravel()
-            h_crit = cp.float32(0.05) * (cp.float32(1.0) + cp.float32(1.5) * cp.clip(self.d_f_woody, 0.0, 1.0))
-            f_snow_max = cp.float32(1.0) - cp.float32(0.25) * cp.clip(self.d_f_woody, 0.0, 1.0)
+            fwc_i = cp.clip(self.d_f_woody, 0.0, 1.0)
+            urb_i = cp.clip(self.d_urb_frac, 0.0, 0.95)
+            tm_i = cp.clip((cp.float32(0.80) - self.d_snoalb) / cp.float32(0.55), 0.0, 1.0)
+            cm_i = cp.maximum(fwc_i, cp.float32(0.75) * tm_i)
+            h_crit = cp.float32(0.10) * (cp.float32(1.0) + cp.float32(2.5) * cm_i + cp.float32(1.0) * urb_i)
+            f_snow_max = cp.clip((cp.float32(1.0) - cp.float32(0.62) * cm_i) * (cp.float32(1.0) - cp.float32(0.50) * urb_i), 0.15, 1.0)
             f_snow_init = cp.clip(cp.tanh(cp.maximum(self.d_snow_h, 0.0) / h_crit), 0.0, f_snow_max)
             partial_warm_snow = (
                 (d_fr_land >= 0.5)
@@ -425,10 +424,14 @@ class LSMEngine:
             self.d_soil_m[k_offset : k_offset + TOTAL_2D] = liq
             self.d_soil_ice[k_offset : k_offset + TOTAL_2D] = ice
 
-        # Compute physical initial composite albedo before t=0 RRTMG call (ocean=0.08, bare+moisture, SNOALB-capped snow)
+        # Compute physical initial composite albedo before t=0 RRTMG call (ocean=0.08, bare+moisture, SNOALB-consistent snow)
         # Matches lsm_surface.cu calc_f_snow_regional so t=0 radiation never sees placeholder uniform albedo=0.18!
-        d_h_crit = cp.float32(0.05) * (cp.float32(1.0) + cp.float32(1.5) * self.d_f_woody)
-        d_fs_max = cp.float32(1.0) - cp.float32(0.25) * self.d_f_woody
+        d_fwc = cp.clip(self.d_f_woody, 0.0, 1.0)
+        d_urb = cp.clip(self.d_urb_frac, 0.0, 0.95)
+        d_tm  = cp.clip((cp.float32(0.80) - self.d_snoalb) / cp.float32(0.55), 0.0, 1.0)
+        d_cm  = cp.maximum(d_fwc, cp.float32(0.75) * d_tm)
+        d_h_crit = cp.float32(0.10) * (cp.float32(1.0) + cp.float32(2.5) * d_cm + cp.float32(1.0) * d_urb)
+        d_fs_max = cp.clip((cp.float32(1.0) - cp.float32(0.62) * d_cm) * (cp.float32(1.0) - cp.float32(0.50) * d_urb), 0.15, 1.0)
         d_f_snow = cp.clip(cp.tanh(self.d_snow_h / d_h_crit), 0.0, d_fs_max)
         d_sm0_rel = cp.clip(self.d_soil_m[:TOTAL_2D] / cp.maximum(self.d_th_sat, cp.float32(0.05)), 0.0, 1.0)
         d_alb_bare = cp.clip(
@@ -437,7 +440,12 @@ class LSMEngine:
             0.07,
             0.42,
         )
-        d_sn_alb_eff = cp.minimum(self.d_snow_albedo, self.d_snoalb)
+        d_sn_tile_cap = cp.clip(
+            (self.d_snoalb - (cp.float32(1.0) - d_fs_max) * d_alb_bare) / cp.maximum(d_fs_max, cp.float32(0.15)),
+            0.45,
+            0.85,
+        )
+        d_sn_alb_eff = cp.minimum(self.d_snow_albedo, d_sn_tile_cap)
         d_alb_land = (cp.float32(1.0) - d_f_snow) * d_alb_bare + d_f_snow * d_sn_alb_eff
         d_f_sice = cp.clip((cp.float32(271.85) - self.d_tsk) / cp.float32(0.80), 0.0, 1.0)
         d_alb_sea = (cp.float32(1.0) - d_f_sice) * cp.float32(0.08) + d_f_sice * cp.float32(0.65)

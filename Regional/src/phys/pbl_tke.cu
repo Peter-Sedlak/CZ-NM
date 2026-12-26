@@ -44,13 +44,19 @@ __device__ __forceinline__ float pbl_calc_n2(
     float qv_d = fmaxf(qv_dn, 0.0f);
     float qc_u = fmaxf(qc_up, 0.0f);
     float qc_d = fmaxf(qc_dn, 0.0f);
-    float qc_mid = 0.5f * (qc_u + qc_d);
 
-    if (qc_mid <= 1.0e-5f) {
-        float thv_up = th_up * (1.0f + 0.608f * qv_u);
-        float thv_dn = th_dn * (1.0f + 0.608f * qv_d);
-        return (GRAV / fmaxf(thv_dn, 180.0f)) * (thv_up - thv_dn) * inv_dz;
+    float thv_up = th_up * (1.0f + 0.608f * qv_u);
+    float thv_dn = th_dn * (1.0f + 0.608f * qv_d);
+    float n2_dry = (GRAV / fmaxf(thv_dn, 180.0f)) * (thv_up - thv_dn) * inv_dz;
+
+    // Require BOTH adjacent layers to contain resolved cloud water before applying
+    // saturated Durran-Klemp N_m^2, and blend smoothly over [0, 5e-5 kg/kg] so dry
+    // cloud-top inversions never suffer a binary N^2 step across discrete levels.
+    float qc_both = fminf(qc_u, qc_d);
+    if (qc_both <= 1.0e-7f) {
+        return n2_dry;
     }
+    float f_sat = fminf(qc_both / 5.0e-5f, 1.0f);
 
     float p_u = fmaxf(p_up, 500.0f);
     float p_d = fmaxf(p_dn, 500.0f);
@@ -71,7 +77,8 @@ __device__ __forceinline__ float pbl_calc_n2(
     float qt_m = 0.5f * (qt_u + qt_d);
     float dqt_dz = (qt_u - qt_d) * inv_dz;
 
-    return (GRAV / T_m) * (dT_dz + gamma_m) * (1.0f + lv_qs_rdt) - (GRAV / (1.0f + qt_m)) * dqt_dz;
+    float n2_moist = (GRAV / T_m) * (dT_dz + gamma_m) * (1.0f + lv_qs_rdt) - (GRAV / (1.0f + qt_m)) * dqt_dz;
+    return (1.0f - f_sat) * n2_dry + f_sat * n2_moist;
 }
 
 __device__ __forceinline__ float pbl_van_leer(float a, float b) {

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import numpy as np
 import cupy as cp
-from ml_dtypes import bfloat16 as np_bfloat16
 
 from src.domain_config import BF16_LEVEL
 
@@ -19,7 +18,11 @@ def is_bf16_array(arr) -> bool:
 
 
 def _f32_scalar_to_bf16_u16(val: float) -> np.uint16:
-    return np.asarray(val, dtype=np_bfloat16).view(np.uint16).item()
+    u32 = int(np.float32(val).view(np.uint32))
+    if (u32 & 0x7FFFFFFF) > 0x7F800000:
+        return np.uint16((u32 >> 16) | 0x0040)
+    lsb = (u32 >> 16) & 1
+    return np.uint16((u32 + 0x7FFF + lsb) >> 16)
 
 
 def alloc_aux_zeros(n: int) -> cp.ndarray:

@@ -358,8 +358,8 @@ def build_historic_lbcs(
     top_k0 = NZ - TOP_SPONGE_LEVELS
 
     # Compile GPU bridge kernels
-    nvrtc_opts = ("-std=c++17", f"-I{src_dir}", *NVRTC_DEFINES)
-    mod = cp.RawModule(code=_BRIDGE_CUDA, options=nvrtc_opts)
+    from src.gpu_backend import compile_raw_module
+    mod = compile_raw_module(_BRIDGE_CUDA, include_dirs=(src_dir,), defines=NVRTC_DEFINES)
     k_gather = mod.get_function("kernel_bilinear_gather_3d")
     k_vinterp = mod.get_function("kernel_vinterp_logp_plev")
     k_hydro = mod.get_function("kernel_hydrostatic_integrate_p")

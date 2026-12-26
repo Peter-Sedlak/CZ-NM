@@ -188,10 +188,14 @@ if USE_30S_DEM:
         import sys as _sys
         _sys.path.insert(0, os.path.abspath("."))
         from src.platform_paths import configure_cuda_env
+        from src.gpu_backend import compile_raw_module_file
         configure_cuda_env()
         import cupy as _cp
-        _opts = ("-std=c++17", f"-I{os.path.abspath('src')}", f"-DN_CUBE_CONFIG={N_CUBE}", "-DNZ_CONFIG=90")
-        _mod_g = _cp.RawModule(code=open("src/grid_halo.cu", encoding="utf-8").read(), options=_opts)
+        _mod_g = compile_raw_module_file(
+            "src/grid_halo.cu",
+            include_dirs=(os.path.abspath("src"),),
+            defines=(f"-DN_CUBE_CONFIG={N_CUBE}", "-DNZ_CONFIG=90"),
+        )
         _hk = _mod_g.get_function("halo_scalar_3d_kernel")
         _thr = (16, 16, 1)
         _blk = ((N_STRIDE + 15) // 16, (N_STRIDE + 15) // 16, 6)
@@ -332,7 +336,7 @@ elif os.path.exists(gfs_file):
     try:
         import cfgrib
         print("Načítám reálnou koncentraci mořského ledu z:", gfs_file)
-        ds_gfs = cfgrib.open_datasets(gfs_file)
+        ds_gfs = cfgrib.open_datasets(gfs_file, backend_kwargs={"indexpath": ""})
         siconc_025 = [d.siconc.values for d in ds_gfs if "siconc" in d.data_vars][0]
         loaded_real_seaice = True
     except Exception as e:
@@ -433,7 +437,7 @@ if os.path.exists(gfs_soil_file):
     try:
         import cfgrib
         print("Načítám reálnou 4-vrstvou půdní vlhkost z NOAA GFS 0.25° (output/test_gfs_soil.grib2)...")
-        ds_gfs_soil = cfgrib.open_datasets(gfs_soil_file)[0]
+        ds_gfs_soil = cfgrib.open_datasets(gfs_soil_file, backend_kwargs={"indexpath": ""})[0]
         if "soilw" in ds_gfs_soil:
             fi_gfs = np.clip((90.0 - lat_c160) / 0.25, 0.0, 720.0 - 1e-4)
             fj_gfs = ((lon_c160 % 360.0) / 0.25) % 1440.0

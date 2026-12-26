@@ -110,10 +110,12 @@ class GPU3DVarEngine:
         self._calibrate_horizontal_norms()
 
     def _compile_cuda(self):
-        nvrtc_opts = ("-std=c++17", f"-I{self.reg_src_dir}", *NVRTC_DEFINES)
-        with open(self.src_dir / "var3d_kernels.cu", "r", encoding="utf-8") as f:
-            code = f.read()
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module_file
+        self.mod = compile_raw_module_file(
+            self.src_dir / "var3d_kernels.cu",
+            include_dirs=(self.reg_src_dir,),
+            defines=NVRTC_DEFINES,
+        )
         self.k_diff_step = self.mod.get_function("kernel_var3d_diffusion_step_3d")
         self.k_vcorr = self.mod.get_function("kernel_var3d_vertical_corr")
         self.k_prep_obs = self.mod.get_function("kernel_var3d_prep_obs")
@@ -509,7 +511,7 @@ class GPU3DVarEngine:
         def _dot(a_tup, b_tup) -> float:
             s = 0.0
             for a, b in zip(a_tup, b_tup):
-                s += float(cp.dot(a, b))
+                s += float(cp.sum(a.astype(cp.float64) * b.astype(cp.float64)))
             return s
 
         def _apply_A(v_in, v_out):
@@ -714,8 +716,8 @@ class GPU3DVarEngine:
         self._apply_u_forward(v, uv, s3, s2)
         self._apply_u_adjoint(w_copy, utw, s3, s2)
 
-        lhs = sum(float(cp.dot(a, b)) for a, b in zip(uv, w))
-        rhs = sum(float(cp.dot(a, b)) for a, b in zip(v, utw))
+        lhs = sum(float(cp.sum(a.astype(cp.float64) * b.astype(cp.float64))) for a, b in zip(uv, w))
+        rhs = sum(float(cp.sum(a.astype(cp.float64) * b.astype(cp.float64))) for a, b in zip(v, utw))
         rel_err = abs(lhs - rhs) / max(abs(lhs), abs(rhs), 1.0e-12)
         del v, w, uv, utw, w_copy, s3, s2
         cp.get_default_memory_pool().free_all_blocks()

@@ -49,16 +49,8 @@ class ShallowCumulusEngine:
         phys_dir = Path(__file__).parent
         src_dir = phys_dir.parent
         cuda_file = phys_dir / "shallow_cumulus.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            f"-I{phys_dir}",
-            *NVRTC_DEFINES,
-        )
-        with open(cuda_file, "r", encoding="utf-8") as f:
-            code = f.read()
-
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        from src.gpu_backend import compile_raw_module_file
+        self.mod = compile_raw_module_file(cuda_file, include_dirs=(src_dir, phys_dir), defines=NVRTC_DEFINES)
         self.k_cumulus = self.mod.get_function("kernel_shallow_cumulus")
 
     def _allocate_gpu_buffers(self):

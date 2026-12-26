@@ -1660,7 +1660,7 @@ __device__ __noinline__ void advect_col_vert_2sub(
     }
 }
 
-extern "C" __global__ void __launch_bounds__(128, 4) advect_5tracers_vert_2d_kernel(
+extern "C" __global__ void CZNM_LAUNCH_BOUNDS(128, 4) advect_5tracers_vert_2d_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ A_half,
     const float* __restrict__ B_half,

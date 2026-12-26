@@ -131,15 +131,9 @@ class OceanOMLEngine:
     def _compile_cuda(self) -> None:
         phys_dir = Path(__file__).parent
         src_dir = phys_dir.parent
+        from src.gpu_backend import compile_raw_module_file
         cuda_file = phys_dir / "ocean_oml.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            f"-I{phys_dir}",
-            *NVRTC_DEFINES,
-        )
-        code = cuda_file.read_text(encoding="utf-8")
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        self.mod = compile_raw_module_file(cuda_file, include_dirs=(src_dir, phys_dir), defines=NVRTC_DEFINES)
         self.k_oml_step = self.mod.get_function("kernel_ocean_oml_step")
 
     def _allocate_gpu_buffers(self) -> None:

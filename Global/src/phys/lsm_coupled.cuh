@@ -639,12 +639,19 @@ __device__ inline void solve_lsm_surface_coupled(
     }
 
     float h_snow = W_snow / rho_snow;
-    float W_crit = is_land_ice ? 15.0f : (15.0f * (1.0f + 2.0f * f_can_max));
-    float f_snow_max = is_land_ice ? 1.0f : (1.0f - 0.25f * fw);
-    float f_snow = is_land_ice ? 1.0f : fminf(fmaxf(tanhf(W_snow / W_crit), 0.0f), f_snow_max);
+    // Physical subgrid canopy & complex-terrain snow-cover fraction (matches Regional lsm_surface.cu):
+    // Flat bare plains: h_crit = 10 cm (HTESSEL), f_snow_max = 1.00.
+    // Forested & Alpine terrain (f_woody + MODIS SNOALB): protruding canopies & slopes remain unclamped.
+    float terrain_mask = (!is_land_ice && snoalb_in != nullptr)
+                       ? fminf(fmaxf((0.80f - snoalb_loc) / 0.55f, 0.0f), 1.0f)
+                       : 0.0f;
+    float canopy_mask  = is_land_ice ? 0.0f : fmaxf(fw, 0.75f * terrain_mask);
+    float h_crit_sn    = 0.10f * (1.0f + 2.5f * canopy_mask);
+    float f_snow_max   = is_land_ice ? 1.0f : fminf(fmaxf(1.0f - 0.62f * canopy_mask, 0.20f), 1.0f);
+    float f_snow       = is_land_ice ? 1.0f : fminf(fmaxf(tanhf(h_snow / h_crit_sn), 0.0f), f_snow_max);
     float k_snow = fminf(fmaxf(2.22362f * powf(rho_snow / 1000.0f, 1.885f), 0.06f), 0.45f);
 
-    // 4. Albedo (MODIS 12-mo snow-free climatology + soil moisture anomaly + SNOALB/snow + SDE)
+    // 4. Albedo (MODIS 12-mo snow-free climatology + soil moisture anomaly + SNOALB-consistent snow + SDE)
     float s_wet    = fminf(fmaxf((sm_liq[0] - theta_dry) / fmaxf(theta_sat - theta_dry, 0.01f), 0.0f), 1.0f);
     float alb_bare;
     if (is_land_ice) {
@@ -660,14 +667,14 @@ __device__ inline void solve_lsm_surface_coupled(
         alb_bare = (1.0f - F_veg) * alb_soil + F_veg * 0.14f;
     }
 
-    float alb_snow = alb_snow_base;
+    float alb_snow_tile_cap = is_land_ice
+                            ? 0.85f
+                            : fminf(fmaxf((snoalb_loc - (1.0f - f_snow_max) * alb_bare) / fmaxf(f_snow_max, 0.20f), 0.45f), 0.85f);
+    float alb_snow = fminf(alb_snow_base, alb_snow_tile_cap);
     if (enable_aerosol != 0) {
         alb_snow = fmaxf(alb_snow - fminf(3.5f * sfc_bc + 0.20f * sfc_dust, 0.08f), fminf(0.55f, alb_snow_lo));
     }
-    // MODIS SNOALB already includes subgrid forest canopy masking -> avoid double-masking
-    float alb_snow_eff = (is_land_ice || snoalb_in != nullptr)
-                       ? alb_snow
-                       : ((1.0f - 0.55f * f_can_max) * alb_snow + 0.55f * f_can_max * 0.28f);
+    float alb_snow_eff = alb_snow;
     float alb_eff = (1.0f - f_snow) * alb_bare + f_snow * alb_snow_eff;
     albedo[idx2] = alb_eff;
 
@@ -902,9 +909,17 @@ __device__ inline void solve_lsm_surface_coupled(
         float g_schur = diag0_fixed - (K_s0 * K_s0) / m1;
 
         float f_melt_eff = is_land_ice ? 1.0f : fminf(fmaxf(f_snow, 0.005f), 1.0f);
-        // Exact excess energy flux pushing T_sfc above 273.15 K
-        float F_excess = f_melt_eff * g_schur * (t_sfc_tent - T_MELT_ICE);
-        float E_avail  = fmaxf(F_excess * dt_lsm, 0.0f);
+        // True two-tile steady-state snowmelt flux (strictly independent of C_SKIN_LAND / dt_lsm!):
+        // Uses physical conductance g_phys (excluding C_SKIN_LAND/dt) and snow-tile SW albedo alb_snow_eff
+        // so bare/canopy SW absorption warms T_skin freely above 0 C instead of pinning composite T_skin to 0 C.
+        float g_phys = fmaxf(g_schur - (C_SKIN_LAND / dt_lsm), 1.0f);
+        float sw_bare_excess = is_land_ice ? 0.0f : fmaxf((alb_snow_eff - alb_eff) * sw_in, 0.0f);
+        float F_res_total    = g_schur * (t_sfc_tent - t_sfc_old);
+        float F_at_melt_sn   = fmaxf(F_res_total - sw_bare_excess + g_phys * (t_sfc_old - T_MELT_ICE), 0.0f);
+        float F_excess       = is_land_ice
+                             ? fmaxf(g_schur * (t_sfc_tent - T_MELT_ICE), 0.0f)
+                             : fminf(f_melt_eff * F_at_melt_sn, fmaxf(g_schur * (t_sfc_tent - T_MELT_ICE), 0.0f));
+        float E_avail        = fmaxf(F_excess * dt_lsm, 0.0f);
 
         if (is_land_ice) {
             // Permanent ice sheet clamps skin at 273.15 K; meltwater runs off
@@ -1144,7 +1159,14 @@ __device__ inline void solve_lsm_surface_coupled(
     float qsat_diag = ((f_snow > 0.5f || is_land_ice) && t_sfc_new < 273.15f)
                     ? calc_qsat_ice_lsm(t_sfc_new, ps_val)
                     : calc_qsat_lsm(t_sfc_new, ps_val);
-    qsurf[idx2] = beta_wet * qsat_diag + (1.0f - beta_wet) * fmaxf(a_q + b_q * E_final, 0.0f);
+    float q_bot_new = fmaxf(a_q + b_q * E_final, 0.0f);
+    // Flux-consistent effective surface humidity q(z0q) matching Regional lsm_surface.cu:
+    // prevents uncapped beta_wet * qsat(T_skin) spikes when ET is water-limited or midday winds are calm.
+    float Ga_diag   = fmaxf(rho_air * fmaxf(C_h * wspd, 0.004f), 1.0e-4f);
+    float q_sfc_raw = q_bot_new + E_final / Ga_diag;
+    float q_lo      = fmaxf(fminf(qsat_diag, q_bot_new), 0.0f);
+    float q_hi      = fmaxf(qsat_diag, q_bot_new);
+    qsurf[idx2]     = fminf(fmaxf(q_sfc_raw, q_lo), q_hi);
 
     H_out = H_final;
     E_out = E_final;

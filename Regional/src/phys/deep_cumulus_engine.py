@@ -47,16 +47,9 @@ class DeepCumulusEngine:
     def _compile_cuda(self):
         phys_dir = Path(__file__).parent
         src_dir = phys_dir.parent
+        from src.gpu_backend import compile_raw_module_file
         cuda_file = phys_dir / "deep_cumulus.cu"
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{src_dir}",
-            f"-I{phys_dir}",
-            *NVRTC_DEFINES,
-        )
-        with open(cuda_file, "r", encoding="utf-8") as f:
-            code = f.read()
-        self.mod = cp.RawModule(code=code, options=nvrtc_opts)
+        self.mod = compile_raw_module_file(cuda_file, include_dirs=(src_dir, phys_dir), defines=NVRTC_DEFINES)
         self.k_deep = self.mod.get_function("kernel_deep_cumulus")
 
     @staticmethod

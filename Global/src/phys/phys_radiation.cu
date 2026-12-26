@@ -11,6 +11,29 @@
 
 #include "common.cuh"
 
+// Portable 32-lane sub-warp shuffle helpers (NVIDIA CUDA + AMD HIP Wave32 & Wave64)
+#if defined(__HIP_PLATFORM_AMD__)
+__device__ __forceinline__ float cznm_shfl_up(float v, int delta) {
+    return __shfl_up(v, delta, 32);
+}
+__device__ __forceinline__ float cznm_shfl_down(float v, int delta) {
+    return __shfl_down(v, delta, 32);
+}
+__device__ __forceinline__ float cznm_shfl_xor(float v, int mask) {
+    return __shfl_xor(v, mask, 32);
+}
+#else
+__device__ __forceinline__ float cznm_shfl_up(float v, int delta) {
+    return __shfl_up_sync(0xffffffffu, v, delta);
+}
+__device__ __forceinline__ float cznm_shfl_down(float v, int delta) {
+    return __shfl_down_sync(0xffffffffu, v, delta);
+}
+__device__ __forceinline__ float cznm_shfl_xor(float v, int mask) {
+    return __shfl_xor_sync(0xffffffffu, v, mask);
+}
+#endif
+
 constexpr float STEFAN_BOLTZMANN = 5.6703744e-8f; // Stefan-Boltzmann constant (W / (m^2 K^4))
 constexpr float SOLAR_CONSTANT   = 1361.0f;       // Total Solar Irradiance at 1 AU (W / m^2)
 constexpr float DIFFUSIVITY_LW   = 1.66f;         // Elsasser diffusivity factor for Longwave
@@ -1003,9 +1026,9 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
     }
 
     // Exchange neighbor cloud fractions across lane boundaries ONCE per column
-    float cf_from_above = __shfl_up_sync(0xffffffff, cf_l[LPL - 1], 1);
+    float cf_from_above = cznm_shfl_up(cf_l[LPL - 1], 1);
     if (lane == 0) cf_from_above = 0.0f;
-    float cf_from_below = __shfl_down_sync(0xffffffff, cf_l[0], 1);
+    float cf_from_below = cznm_shfl_down(cf_l[0], 1);
     if (lane >= LAST_LANE) cf_from_below = cf_l[LAST_M];
 
     // Compute exact Maximum-Random total cloud cover C_tot across the warp
@@ -1024,7 +1047,7 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
     }
     #pragma unroll
     for (int off = 16; off >= 1; off >>= 1) {
-        lane_clr_prod *= __shfl_xor_sync(0xffffffff, lane_clr_prod, off);
+        lane_clr_prod *= cznm_shfl_xor(lane_clr_prod, off);
     }
     float C_tot = fminf(fmaxf(1.0f - lane_clr_prod, 0.0f), 1.0f);
 
@@ -1177,12 +1200,12 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
                     float suf_tdir = s_tdir, suf_rt = s_rt, suf_rb = s_rb, suf_td = s_td, suf_rdir = s_rdir, suf_tdd = s_tdd;
                     #pragma unroll
                     for (int off = 1; off < 32; off <<= 1) {
-                        float btdir = __shfl_down_sync(0xffffffff, suf_tdir, off);
-                        float brt   = __shfl_down_sync(0xffffffff, suf_rt,   off);
-                        float brb   = __shfl_down_sync(0xffffffff, suf_rb,   off);
-                        float btd   = __shfl_down_sync(0xffffffff, suf_td,   off);
-                        float brdir = __shfl_down_sync(0xffffffff, suf_rdir, off);
-                        float btdd  = __shfl_down_sync(0xffffffff, suf_tdd,  off);
+                        float btdir = cznm_shfl_down(suf_tdir, off);
+                        float brt   = cznm_shfl_down(suf_rt,   off);
+                        float brb   = cznm_shfl_down(suf_rb,   off);
+                        float btd   = cznm_shfl_down(suf_td,   off);
+                        float brdir = cznm_shfl_down(suf_rdir, off);
+                        float btdd  = cznm_shfl_down(suf_tdd,  off);
                         if (lane + off < N_LANES) {
                             float ntdir, nrt, nrb, ntd, nrdir, ntdd;
                             add_sw_slabs(suf_tdir, suf_rt, suf_rb, suf_td, suf_rdir, suf_tdd,
@@ -1192,8 +1215,8 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
                         }
                     }
 
-                    float bot_reff  = __shfl_down_sync(0xffffffff, suf_rt,   1);
-                    float bot_rdire = __shfl_down_sync(0xffffffff, suf_rdir, 1);
+                    float bot_reff  = cznm_shfl_down(suf_rt,   1);
+                    float bot_rdire = cznm_shfl_down(suf_rdir, 1);
                     if (lane >= LAST_LANE) { bot_reff = alb_dif_b; bot_rdire = alb_dir_b; }
 
                     float re_bot[LPL], rde_bot[LPL];
@@ -1225,17 +1248,17 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
                     float pre_D = D_l, pre_C = C_l, pre_M = M_l;
                     #pragma unroll
                     for (int off = 1; off < 32; off <<= 1) {
-                        float pD = __shfl_up_sync(0xffffffff, pre_D, off);
-                        float pC = __shfl_up_sync(0xffffffff, pre_C, off);
-                        float pM = __shfl_up_sync(0xffffffff, pre_M, off);
+                        float pD = cznm_shfl_up(pre_D, off);
+                        float pC = cznm_shfl_up(pre_C, off);
+                        float pM = cznm_shfl_up(pre_M, off);
                         if (lane >= off && active) {
                             pre_C = pre_C * pD + pre_M * pC;
                             pre_M = pre_M * pM;
                             pre_D = pre_D * pD;
                         }
                     }
-                    float in_D = __shfl_up_sync(0xffffffff, pre_D, 1);
-                    float in_C = __shfl_up_sync(0xffffffff, pre_C, 1);
+                    float in_D = cznm_shfl_up(pre_D, 1);
+                    float in_C = cznm_shfl_up(pre_C, 1);
                     float f_dir_cur = (lane == 0) ? flux_toa : (in_D * flux_toa);
                     float f_dn_cur  = (lane == 0) ? 0.0f     : (in_C * flux_toa);
 
@@ -1361,12 +1384,12 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
             float A00 = da00, A01 = da01, A10 = da10, A11 = da11, B0 = db0, B1 = db1;
             #pragma unroll
             for (int off = 1; off < 32; off <<= 1) {
-                float p00 = __shfl_up_sync(0xffffffff, A00, off);
-                float p01 = __shfl_up_sync(0xffffffff, A01, off);
-                float p10 = __shfl_up_sync(0xffffffff, A10, off);
-                float p11 = __shfl_up_sync(0xffffffff, A11, off);
-                float pb0 = __shfl_up_sync(0xffffffff, B0,  off);
-                float pb1 = __shfl_up_sync(0xffffffff, B1,  off);
+                float p00 = cznm_shfl_up(A00, off);
+                float p01 = cznm_shfl_up(A01, off);
+                float p10 = cznm_shfl_up(A10, off);
+                float p11 = cznm_shfl_up(A11, off);
+                float pb0 = cznm_shfl_up(B0,  off);
+                float pb1 = cznm_shfl_up(B1,  off);
                 if (lane >= off && active) {
                     float n00, n01, n10, n11, nb0, nb1;
                     compose_affine2(p00, p01, p10, p11, pb0, pb1,
@@ -1375,8 +1398,8 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
                     A00 = n00; A01 = n01; A10 = n10; A11 = n11; B0 = nb0; B1 = nb1;
                 }
             }
-            float in_dn0 = __shfl_up_sync(0xffffffff, B0, 1);
-            float in_dn1 = __shfl_up_sync(0xffffffff, B1, 1);
+            float in_dn0 = cznm_shfl_up(B0, 1);
+            float in_dn1 = cznm_shfl_up(B1, 1);
             float fdn0 = (lane == 0) ? 0.0f : in_dn0;
             float fdn1 = (lane == 0) ? 0.0f : in_dn1;
 
@@ -1444,12 +1467,12 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
             float UA00 = ua00, UA01 = ua01, UA10 = ua10, UA11 = ua11, UB0 = ub0, UB1 = ub1;
             #pragma unroll
             for (int off = 1; off < 32; off <<= 1) {
-                float n00 = __shfl_down_sync(0xffffffff, UA00, off);
-                float n01 = __shfl_down_sync(0xffffffff, UA01, off);
-                float n10 = __shfl_down_sync(0xffffffff, UA10, off);
-                float n11 = __shfl_down_sync(0xffffffff, UA11, off);
-                float nb0 = __shfl_down_sync(0xffffffff, UB0,  off);
-                float nb1 = __shfl_down_sync(0xffffffff, UB1,  off);
+                float n00 = cznm_shfl_down(UA00, off);
+                float n01 = cznm_shfl_down(UA01, off);
+                float n10 = cznm_shfl_down(UA10, off);
+                float n11 = cznm_shfl_down(UA11, off);
+                float nb0 = cznm_shfl_down(UB0,  off);
+                float nb1 = cznm_shfl_down(UB1,  off);
                 if (lane + off < N_LANES && active) {
                     float o00, o01, o10, o11, ob0, ob1;
                     compose_affine2(n00, n01, n10, n11, nb0, nb1,
@@ -1458,8 +1481,8 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
                     UA00 = o00; UA01 = o01; UA10 = o10; UA11 = o11; UB0 = ob0; UB1 = ob1;
                 }
             }
-            float in_up0 = __shfl_down_sync(0xffffffff, UB0, 1);
-            float in_up1 = __shfl_down_sync(0xffffffff, UB1, 1);
+            float in_up0 = cznm_shfl_down(UB0, 1);
+            float in_up1 = cznm_shfl_down(UB1, 1);
             float fup0 = (lane == LAST_LANE) ? fup0_sfc : in_up0;
             float fup1 = (lane == LAST_LANE) ? fup1_sfc : in_up1;
 
@@ -1495,7 +1518,7 @@ extern "C" __global__ void radiation_rrtmg_warp_kernel(
         olr[idx2] = lw_up_toa_tot;
     }
 
-    float next_nf_top0 = __shfl_down_sync(0xffffffff, nf_top[0], 1);
+    float next_nf_top0 = cznm_shfl_down(nf_top[0], 1);
     if (active) {
         const float max_rad_rate = 16.0f / 86400.0f;
         int k0 = lane * LPL;

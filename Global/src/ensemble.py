@@ -441,9 +441,9 @@ class SPPTPerturber:
         self.d_a_coeff.set(self.a_coeff)
         self.d_b_coeff.set(self.b_coeff)
 
-        # Evaluate xi_2d = a . cos_kr + b . sin_kr on GPU and smoothly bound to [-clamp_max, +clamp_max]
-        cp.matmul(self.d_a_coeff, self.d_cos_kr, out=self.d_xi_2d)
-        cp.matmul(self.d_b_coeff, self.d_sin_kr, out=self.d_xi_tmp)
+        # Evaluate xi_2d = a . cos_kr + b . sin_kr on GPU (BLAS-free for CUDA & ROCm) and bound to [-clamp_max, +clamp_max]
+        cp.sum(self.d_a_coeff[:, None] * self.d_cos_kr, axis=0, out=self.d_xi_2d)
+        cp.sum(self.d_b_coeff[:, None] * self.d_sin_kr, axis=0, out=self.d_xi_tmp)
         self.d_xi_2d += self.d_xi_tmp
         cmax = np.float32(self.clamp_max)
         cp.divide(self.d_xi_2d, cmax / np.float32(self.sppt_std), out=self.d_xi_2d)

@@ -225,9 +225,11 @@ __global__ void kernel_shallow_cumulus(
     }
 
     float w_u2 = fmaxf(w_scale * w_scale, 0.36f);
+    float w_u2_prev = w_u2;
     float cin_jkg = 0.0f;
     int k_base = -1;
     int k_top  = -1;
+    float z_top_cont = 0.0f;
 
     float T_prev = T_p0;
     for (int k = k_src; k < NZ - 2; ++k) {
@@ -251,6 +253,7 @@ __global__ void kernel_shallow_cumulus(
         float Tv_env = T_col[k] * (1.0f + 0.608f * q_col[k]);
         float buoy   = GRAV * (Tv_p - Tv_env) / fmaxf(Tv_env, 150.0f);
 
+        w_u2_prev = w_u2;
         if (k > k_src) {
             float dz_step = fmaxf(z_agl[k] - z_agl[k - 1], 10.0f);
             float eps_k = CU_EPS_BASE + 0.40f / fmaxf(z_agl[k], 200.0f);
@@ -268,12 +271,19 @@ __global__ void kernel_shallow_cumulus(
             float cld_depth = z_agl[k] - z_agl[k_base];
             if (w_u2 > 0.0f && cld_depth <= CU_DEPTH_MAX && z_agl[k] <= CU_TOP_AGL_MAX) {
                 k_top = k;
+                z_top_cont = z_agl[k];
             } else if (w_u2 > 0.0f && (cld_depth > CU_DEPTH_ABORT || z_agl[k] > CU_TOP_AGL_MAX + 800.0f)) {
                 // Genuine deep convection (>4.4 km) — hand off cleanly to deep_cumulus without a mid-depth dead zone
                 clear_col();
                 return;
             } else {
-                // Cap marine congestus at shallow top cleanly instead of aborting when deep_cumulus CAPE gate isn't met
+                // Continuous zero-crossing height z_top_cont prevents integer k_top level-stepping rings
+                if (w_u2 <= 0.0f && k > k_src && k_top >= k_base) {
+                    float frac = fminf(fmaxf(w_u2_prev / fmaxf(w_u2_prev - w_u2, 1.0e-6f), 0.0f), 1.0f);
+                    z_top_cont = z_agl[k - 1] + frac * (z_agl[k] - z_agl[k - 1]);
+                } else if (k_top >= k_base) {
+                    z_top_cont = fminf(z_agl[k_base] + CU_DEPTH_MAX, CU_TOP_AGL_MAX);
+                }
                 break;
             }
         } else if (w_u2 <= 0.0f || z_agl[k] > 3500.0f) {
@@ -298,19 +308,28 @@ __global__ void kernel_shallow_cumulus(
     }
 
     float z_base = z_agl[k_base];
-    float z_top  = z_agl[k_top];
+    float z_top  = fmaxf(z_top_cont, z_agl[k_top]);
     float depth  = fmaxf(z_top - z_base, 100.0f);
 
-    // Interface mass fluxes at top of layer k: m_u[k] for k in [k_src .. k_top - 1]
-    for (int k = k_src; k < k_top; ++k) {
+    // Include partial penetration into k_top+1 whenever continuous z_top rises above interface z_int[k_top]
+    int k_top_eff = k_top;
+    if (k_top < NZ - 2 && z_top > 0.5f * (z_agl[k_top] + z_agl[k_top + 1])) {
+        k_top_eff = k_top + 1;
+    }
+
+    // Interface mass fluxes at z_int = 0.5*(z[k] + z[k+1]) for k in [k_src .. k_top_eff - 1].
+    // C1-smooth cubic top taper (1-s)^2*(1+1.5*s) has zero value AND zero slope at z_top,
+    // eliminating discontinuous mass-flux jumps across vertical model levels.
+    for (int k = k_src; k < k_top_eff; ++k) {
+        float z_int = 0.5f * (z_agl[k] + z_agl[k + 1]);
         float m_raw = 0.0f;
-        if (k < k_base) {
-            float sub_frac = (z_agl[k] - z_agl[k_src]) / fmaxf(z_base - z_agl[k_src], 50.0f);
+        if (z_int < z_base) {
+            float sub_frac = (z_int - z_agl[k_src]) / fmaxf(z_base - z_agl[k_src], 50.0f);
             m_raw = M_b * fminf(fmaxf(0.15f + 0.85f * sub_frac, 0.0f), 1.0f);
-        } else {
-            float s = fminf(fmaxf((z_agl[k] - z_base) / depth, 0.0f), 1.0f);
-            // Smooth parabolic profile peaking gently mid-cloud and detraining to 0 at cloud top
-            m_raw = M_b * (1.0f - s * s) * (1.0f + 0.20f * s);
+        } else if (z_int < z_top) {
+            float s = fminf(fmaxf((z_int - z_base) / depth, 0.0f), 1.0f);
+            float oms = 1.0f - s;
+            m_raw = M_b * oms * oms * (1.0f + 1.5f * s);
         }
 
         // Strict CFL limiter for conservative explicit mass-flux transport
@@ -318,7 +337,7 @@ __global__ void kernel_shallow_cumulus(
         float cap_hi = 0.35f * rho_col[k + 1] * dz_col[k + 1] / fmaxf(dt, 0.1f);
         m_u[k] = fminf(m_raw, fminf(cap_lo, cap_hi));
     }
-    m_u[k_top] = 0.0f; // Zero mass flux out of cloud top -> exact telescoping conservation
+    m_u[k_top_eff] = 0.0f; // Zero mass flux out of cloud top -> exact telescoping conservation
 
     // 5. Conservative Finite-Volume Mass-Flux Divergence of (MSE h, Total Water qt)
     //    + Detrainment of Shallow Cloud Condensate & Light Drizzle
@@ -328,18 +347,18 @@ __global__ void kernel_shallow_cumulus(
         flux_qt[k] = 0.0f;
     }
 
-    for (int k = k_src; k < k_top; ++k) {
-        float h_env_int  = 0.5f * (h_col[k] + h_col[k + 1]);
-        float qt_env_int = 0.5f * (q_col[k] + q_col[k + 1]);
-        flux_h[k]  = m_u[k] * (h_u[k]  - h_env_int);
-        flux_qt[k] = m_u[k] * (qt_u[k] - qt_env_int);
+    // Upwind environmental return-flow subsidence (h_col[k+1], q_col[k+1]) eliminates 2*dz
+    // centered-difference drying/warming overshoots across sharp stratocumulus inversions.
+    for (int k = k_src; k < k_top_eff; ++k) {
+        flux_h[k]  = m_u[k] * (h_u[k]  - h_col[k + 1]);
+        flux_qt[k] = m_u[k] * (qt_u[k] - q_col[k + 1]);
     }
 
     float rain_flux_mm_s = 0.0f;
     for (int k = 0; k < NZ; ++k) {
         int idx = k * TOTAL_2D + col_2d;
 
-        if (k >= k_src && k <= k_top) {
+        if (k >= k_src && k <= k_top_eff) {
             float f_h_dn  = (k > 0) ? flux_h[k - 1]  : 0.0f;
             float f_qt_dn = (k > 0) ? flux_qt[k - 1] : 0.0f;
             float dm_inv  = dt / (rho_col[k] * dz_col[k]);
@@ -351,7 +370,7 @@ __global__ void kernel_shallow_cumulus(
             float q_det = 0.0f;
             float dqi_det_k = 0.0f;
 
-            if (k >= k_base && k <= k_top) {
+            if (k >= k_base && k <= k_top_eff) {
                 float s = fminf(fmaxf((z_agl[k] - z_base) / depth, 0.0f), 1.0f);
                 float qlk = ql_u[k];
 

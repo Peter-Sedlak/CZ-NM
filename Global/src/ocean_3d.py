@@ -11,6 +11,7 @@ import numpy as np
 from src.platform_paths import configure_cuda_env
 configure_cuda_env()
 import cupy as cp
+from src.gpu_backend import backend_name, compile_raw_module_file, graphs_enabled, gpu_l2_norm
 
 from src.common_const import N_CUBE, HALO, N_STRIDE, TOTAL_2D, NZ_OCN
 
@@ -97,23 +98,17 @@ class CZNM3DOcean:
         self._load_state(grid_archive)
 
     def _compile_cuda(self):
-        nvrtc_opts = (
-            "-std=c++17",
-            f"-I{os.path.abspath('src')}",
+        defines = (
             f"-DN_CUBE_CONFIG={self.n_cube}",
             f"-DNZ_OCN_CONFIG={self.nz_ocn}",
         )
+        src_dir = os.path.abspath("src")
         if self.verbose:
-            print(f"  [1/4] Compiling CUDA kernels (ocean_3d.cu [L{self.nz_ocn}] & grid_halo.cu)...")
+            print(f"  [1/4] Compiling {backend_name()} kernels (ocean_3d.cu [L{self.nz_ocn}] & grid_halo.cu)...")
 
-        with open("src/ocean_3d.cu", "r", encoding="utf-8") as f:
-            self.mod_ocean = cp.RawModule(code=f.read(), options=nvrtc_opts)
-
-        with open("src/grid_halo.cu", "r", encoding="utf-8") as f:
-            self.mod_halo = cp.RawModule(code=f.read(), options=nvrtc_opts)
-
-        with open("src/seaice_evp.cu", "r", encoding="utf-8") as f:
-            self.mod_evp = cp.RawModule(code=f.read(), options=nvrtc_opts)
+        self.mod_ocean = compile_raw_module_file("src/ocean_3d.cu", include_dirs=(src_dir,), defines=defines)
+        self.mod_halo  = compile_raw_module_file("src/grid_halo.cu", include_dirs=(src_dir,), defines=defines)
+        self.mod_evp   = compile_raw_module_file("src/seaice_evp.cu", include_dirs=(src_dir,), defines=defines)
 
         # Kernel function pointers
         self.k_eos_density     = self.mod_ocean.get_function("ocean_eos_density_kernel")
@@ -322,11 +317,8 @@ class CZNM3DOcean:
         # rather than artificially freshening the open subtropical gyres! Normalized: mean(w_riv) == 1.0.
         self.d_river_weights = self._build_river_runoff_weights()
 
-        # CUDA Graph caches for 60/120x barotropic and 40/80x EVP subcycle loops (0 MB extra 3D VRAM)
-        self._use_ocean_graph = (
-            os.environ.get("CZNM_NO_CUDA_GRAPH", "0") != "1"
-            and os.environ.get("CZNM_NO_OCEAN_GRAPH", "0") != "1"
-        )
+        # GPU Graph caches for 60/120x barotropic and 40/80x EVP subcycle loops (0 MB extra 3D VRAM)
+        self._use_ocean_graph = graphs_enabled("CZNM_NO_CUDA_GRAPH", "CZNM_NO_OCEAN_GRAPH")
         self._baro_graph = None
         self._baro_graph_key = None
         self._evp_graphs = {}
@@ -727,7 +719,7 @@ class CZNM3DOcean:
         d_inv_diag_in   = d_inv_diag_full[wet_in_idx]
 
         d_b_in = d_rhs[wet_in_idx].astype(cp.float64)
-        b_norm = float(cp.linalg.norm(d_b_in))
+        b_norm = gpu_l2_norm(d_b_in)
         if b_norm < 1.0e-15:
             self.d_eta.fill(0.0)
             self.d_eta_ref.fill(0.0)
@@ -756,7 +748,7 @@ class CZNM3DOcean:
 
         for _restart in range(max_restarts):
             r = d_b_in - _matvec_in(x_in) if (warm_start or _restart > 0) else d_b_in.copy()
-            beta = float(cp.linalg.norm(r))
+            beta = gpu_l2_norm(r)
             rel_res = beta / b_norm
             if rel_res < tol:
                 break
@@ -766,14 +758,14 @@ class CZNM3DOcean:
             for j in range(restart_m):
                 w = _matvec_in(V_mat[j] * d_inv_diag_in)
                 total_mv += 1
-                # Vectorized Classical Gram-Schmidt with 1-step re-orthogonalization (fast single GPU GEMV)
+                # Vectorized Classical Gram-Schmidt with 1-step re-orthogonalization (BLAS-free for CUDA & ROCm)
                 V_sub = V_mat[: j + 1]
-                h_col = V_sub @ w
-                w -= h_col @ V_sub
-                dh_col = V_sub @ w
-                w -= dh_col @ V_sub
+                h_col = cp.sum(V_sub * w[None, :], axis=1)
+                w -= cp.sum(h_col[:, None] * V_sub, axis=0)
+                dh_col = cp.sum(V_sub * w[None, :], axis=1)
+                w -= cp.sum(dh_col[:, None] * V_sub, axis=0)
                 H_mat[: j + 1, j] = cp.asnumpy(h_col + dh_col)
-                wn = float(cp.linalg.norm(w))
+                wn = gpu_l2_norm(w)
                 H_mat[j + 1, j] = wn
                 m_eff = j + 1
                 if wn < 1.0e-14:
@@ -784,11 +776,11 @@ class CZNM3DOcean:
             e1[0] = beta
             y_np, *_ = np.linalg.lstsq(H_mat[: m_eff + 1, :m_eff], e1, rcond=None)
             y_gpu = cp.asarray(y_np, dtype=cp.float64)
-            x_in += (y_gpu @ V_mat[:m_eff]) * d_inv_diag_in
+            x_in += cp.sum(y_gpu[:, None] * V_mat[:m_eff], axis=0) * d_inv_diag_in
 
         # Final residual & area-weighted zero-mean normalization
         r_final = d_b_in - _matvec_in(x_in)
-        rel_res = float(cp.linalg.norm(r_final)) / b_norm
+        rel_res = gpu_l2_norm(r_final) / b_norm
 
         d_x_full = cp.zeros(self.total_2d, dtype=cp.float32)
         d_x_full[wet_in_idx] = x_in.astype(cp.float32)

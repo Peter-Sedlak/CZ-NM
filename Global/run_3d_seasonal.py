@@ -43,6 +43,7 @@ from src.platform_paths import (
 )
 _CUDA_PATH, _CUDA_INC = configure_cuda_env()
 import cupy as cp
+from src.gpu_backend import backend_name, compile_raw_module_file, graphs_enabled
 import matplotlib.pyplot as plt
 
 from src.vertical_coords import generate_hybrid_coefficients
@@ -228,11 +229,9 @@ else:
     print(f"Diagnostic & NetCDF interval: Fixed every {OUT_STEP} steps ({OUT_STEP * DT_DYN / 3600.0:.1f} hours)")
 print(f"NetCDF Output: {'Disabled' if args.no_netcdf else os.path.join(args.nc_dir, args.nc_file)}")
 
-# NVRTC Compilation Options (Strict IEEE-754: NO --use_fast_math)
-nvrtc_opts = (
-    "-std=c++17",
-    f"-I{os.path.abspath('src')}",
-    *([f"-I{_CUDA_INC}"] if _CUDA_INC else []),
+# Runtime Compilation Options (Strict IEEE-754: NO --use_fast_math)
+_global_src_dir = os.path.abspath("src")
+_global_defines = (
     f"-DN_CUBE_CONFIG={N_CUBE}",
     f"-DNZ_CONFIG={NZ}",
     f"-DCZNM_BF16_LEVEL={BF16_LEVEL}",
@@ -240,10 +239,14 @@ nvrtc_opts = (
 )
 
 def load_cuda_module(filepath):
-    with open(filepath, "r", encoding="utf-8") as f:
-        return cp.RawModule(code=f.read(), options=nvrtc_opts)
+    return compile_raw_module_file(
+        filepath,
+        include_dirs=(_global_src_dir,),
+        defines=_global_defines,
+        cuda_include_dir=_CUDA_INC,
+    )
 
-print("\nCompiling GPU CUDA modules with NVRTC...")
+print(f"\nCompiling GPU {backend_name()} modules (Strict IEEE-754)...")
 t_comp = time.perf_counter()
 mod_grid   = load_cuda_module("src/grid_halo.cu")
 mod_surf   = load_cuda_module("src/surface_module.cu")
@@ -870,12 +873,16 @@ else:
         cp.where(_has_snow_init, 0.78, 0.84),
     )
 if d_alb_bare is not None:
-    _f_can_i = cp.maximum(d_fveg, d_f_woody)
-    _w_crit_i = cp.where(_is_ice_init, 15.0, 15.0 * (1.0 + 2.0 * _f_can_i))
-    _f_sn_i = cp.where(_is_ice_init, 1.0, cp.clip(cp.tanh(d_snow_water / _w_crit_i), 0.0, 1.0 - 0.25 * d_f_woody))
-    _alb_l_i = (1.0 - _f_sn_i) * d_alb_bare + _f_sn_i * d_snow_albedo
+    _h_sn_i = d_snow_water / cp.maximum(d_snow_rho, 70.0)
+    _tm_i = cp.where(_is_ice_init, 0.0, cp.clip((0.80 - d_snoalb) / 0.55, 0.0, 1.0)) if d_snoalb is not None else cp.zeros_like(d_f_woody)
+    _cm_i = cp.where(_is_ice_init, 0.0, cp.maximum(d_f_woody, 0.75 * _tm_i))
+    _h_crit_i = 0.10 * (1.0 + 2.5 * _cm_i)
+    _fs_max_i = cp.where(_is_ice_init, 1.0, cp.clip(1.0 - 0.62 * _cm_i, 0.20, 1.0))
+    _f_sn_i = cp.where(_is_ice_init, 1.0, cp.clip(cp.tanh(_h_sn_i / _h_crit_i), 0.0, _fs_max_i))
+    _sn_cap_i = cp.where(_is_ice_init, 0.85, cp.clip(((d_snoalb if d_snoalb is not None else 0.84) - (1.0 - _fs_max_i) * d_alb_bare) / cp.maximum(_fs_max_i, 0.20), 0.45, 0.85))
+    _alb_l_i = (1.0 - _f_sn_i) * d_alb_bare + _f_sn_i * cp.minimum(d_snow_albedo, _sn_cap_i)
     d_albedo[:] = cp.where(_is_ice_init, 0.80, cp.where(d_landmask > 0.5, _alb_l_i, d_albedo))
-    del _f_can_i, _w_crit_i, _f_sn_i, _alb_l_i
+    del _h_sn_i, _tm_i, _cm_i, _h_crit_i, _fs_max_i, _f_sn_i, _sn_cap_i, _alb_l_i
 d_snow_t[:] = cp.minimum(d_tsurf, 273.15)
 d_snow_liq.fill(0.0)
 del _is_ice_init, _has_snow_init
@@ -1790,7 +1797,7 @@ def _run_rk3_and_aerosol_kernels():
              d_aero_dust, d_aero_ss, d_aero_so4, d_aero_bc, d_aero_oc, _nz_i32)
         )
 
-_use_rk3_graph = (os.environ.get("CZNM_NO_CUDA_GRAPH", "0") != "1")
+_use_rk3_graph = graphs_enabled("CZNM_NO_CUDA_GRAPH")
 _rk3_graph = None
 
 if int(args.profile_steps) > 0:

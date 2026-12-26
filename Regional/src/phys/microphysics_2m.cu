@@ -2067,7 +2067,7 @@ __device__ __forceinline__ void mp2m_advect_y_pair(
     n_out = fminf(fmaxf(nc - dt_idy_m * (fv_p * n_fp - fv_m * n_fm) * inv_rdz, 0.0f), n_cap);
 }
 
-__global__ void __launch_bounds__(128, 2) kernel_microphysics_2m_advect_yz_batch4(
+__global__ void CZNM_LAUNCH_BOUNDS(128, 2) kernel_microphysics_2m_advect_yz_batch4(
     const hydro_t* __restrict__ f0_in, hydro_t* __restrict__ f0_out, float cap0,
     const hydro_t* __restrict__ f1_in, hydro_t* __restrict__ f1_out, float cap1,
     const hydro_t* __restrict__ f2_in, hydro_t* __restrict__ f2_out, float cap2,

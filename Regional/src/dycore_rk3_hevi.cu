@@ -641,7 +641,7 @@ __global__ void kernel_moist_factor(
  * 3. Uses time-invariant rho_base and exact identity rho_bar*cs^2 == 1.4*p0 (zero base-state powf/div).
  * 4. Reconstructs p^{n+1}, coupled theta^{n+1}, physical w, and divergence-damped p_eff without re-reading p'/rp.
  */
-__global__ void __launch_bounds__(128, 4) kernel_hevi_acoustic_wp(
+__global__ void CZNM_LAUNCH_BOUNDS(128, 4) kernel_hevi_acoustic_wp(
     const float* __restrict__ u,          // [NZ, TOTAL_2D]
     const float* __restrict__ v,          // [NZ, TOTAL_2D]
     const float* w_in,                    // [NZ, TOTAL_2D] (may alias w)
@@ -1656,7 +1656,7 @@ __global__ void kernel_rk3_update_qv_1d(
 // Eliminates th_arr[NZ] and p_adv[NZ] local arrays, packs (c_prime, d_prime,
 // p_star, w_star_old) into one 16-byte aligned float4[NZ] (1x V4 store/load per k),
 // and fuses Step D (Thomas backward substitution) + Step E into a single pass.
-__global__ void __launch_bounds__(128, 2) kernel_hevi_acoustic_wp_v2(
+__global__ void CZNM_LAUNCH_BOUNDS(128, 2) kernel_hevi_acoustic_wp_v2(
     const float* __restrict__ u,
     const float* __restrict__ v,
     const float* w_in,

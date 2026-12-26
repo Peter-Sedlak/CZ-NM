@@ -322,7 +322,8 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
     float dm_dd_sum = 0.0f;
     for (int k = k_dd_orig; k < NZ; ++k) dm_dd_sum += dm_lay[k];
 
-    // Integrate saturated downdraft MSE plume downward from LFS (k_dd_orig -> NZ-1)
+    // Integrate subsaturated (90% RH) entraining downdraft MSE plume downward from LFS (k_dd_orig -> NZ-1)
+    // Solves exact enthalpy-consistent (T_d, q_d) without hard -6 K pre-clamping that broke MSE conservation.
     float th_d[NZ], q_d[NZ];
     for (int k = 0; k < NZ; ++k) {
         th_d[k] = th_env[k];
@@ -336,70 +337,99 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
                 float ent_d = 1.5e-4f * dz;
                 h_d = (h_d + ent_d * h_env[k]) / (1.0f + ent_d);
             }
-            float dh_d  = h_d - h_sat_env[k];
-            float dT_d  = fminf(fmaxf(dh_d / (CP + LV * dqsat_env[k]), -6.0f), 0.0f);
-            float T_d_k = T_env[k] + dT_d;
+            float phi_k    = phi[idx3D(k, p, i, j)];
+            float h_env_90 = CP * T_env[k] + phi_k + 0.90f * LV * qsat_env[k];
+            float T_d_k    = fminf(fmaxf(T_env[k] + (h_d - h_env_90) / (CP + 0.90f * LV * dqsat_env[k]), 180.0f), 330.0f);
+            #pragma unroll
+            for (int it = 0; it < 2; ++it) {
+                float L_tmp, dqs_d;
+                float qs_d  = calc_qsat_mixed_cu(T_d_k, p_mid[k], L_tmp, dqs_d);
+                float res_d = CP * T_d_k + phi_k + 0.90f * LV * qs_d - h_d;
+                T_d_k = fminf(fmaxf(T_d_k - res_d / (CP + 0.90f * LV * dqs_d), 180.0f), 330.0f);
+            }
             float L_tmp, dq_tmp;
+            float qs_d_fin = calc_qsat_mixed_cu(T_d_k, p_mid[k], L_tmp, dq_tmp);
+            float q_d_k    = fminf(0.90f * qs_d_fin, qsat_env[k]);
+            if (T_d_k > T_env[k]) {
+                T_d_k = T_env[k];
+                q_d_k = fminf(qv_env[k], 0.90f * qsat_env[k]);
+            }
             th_d[k] = T_d_k / exner[k];
-            q_d[k]  = calc_qsat_mixed_cu(T_d_k, p_mid[k], L_tmp, dq_tmp);
+            q_d[k]  = q_d_k;
         }
     }
 
-    // 9. Vertical Convective Interface Fluxes Extending Smoothly Through Sub-Cloud BL + CFL Limiter
+    // 9. Strictly Upwind Vertical Convective Interface Fluxes Through Sub-Cloud BL + CFL Limiter
+    // Top-to-bottom indexing: interface k sits between layer k-1 (above) and layer k (below).
+    // - Updraft (+M_u, upward) + compensating subsidence (-M_u, downward from k-1 -> k):
+    //     F_u[k] = M_u_int[k] * (psi_u[k] - psi_env[k - 1])
+    // - Downdraft (M_d < 0, downward from k-1 -> k) + compensating ascent (-M_d > 0, upward from k -> k-1):
+    //     F_d[k] = M_d_int[k] * (psi_d[k - 1] - psi_env[k])
     float flux_th[NZ + 1];
     float flux_qv[NZ + 1];
+    float M_u_int[NZ + 1];
+    float M_d_int[NZ + 1];
     for (int k = 0; k <= NZ; ++k) {
         flux_th[k] = 0.0f;
         flux_qv[k] = 0.0f;
+        M_u_int[k] = 0.0f;
+        M_d_int[k] = 0.0f;
     }
-
-    // Sub-cloud mass-weighted mean parcel properties (k_lcl .. NZ-1)
-    float th_sub = 0.0f, qv_sub = 0.0f, dm_sub_tot = 0.0f;
-    for (int k = k_lcl; k < NZ; ++k) {
-        th_sub     += th_env[k] * dm_lay[k];
-        qv_sub     += qv_env[k] * dm_lay[k];
-        dm_sub_tot += dm_lay[k];
-    }
-    float inv_sub_dm = 1.0f / fmaxf(dm_sub_tot, 1.0f);
-    th_sub *= inv_sub_dm;
-    qv_sub *= inv_sub_dm;
 
     float M_d_base   = is_deep ? (-0.25f * M_u_base) : 0.0f;
     float p_lcl_half = A_half[k_lcl] + B_half[k_lcl] * ps_val;
 
-    // Internal interfaces [k_top + 1 .. NZ - 1]: strictly zero flux at k_top and surface (NZ)
+    // Precompute CFL-safe interface mass fluxes [k_top + 1 .. NZ - 1]
     for (int k = k_top + 1; k < NZ; ++k) {
-        float M_u_k, M_d_k, F_u_th, F_u_qv, F_d_th = 0.0f, F_d_qv = 0.0f;
+        float mu_raw, md_raw;
         if (k <= k_lcl) {
-            M_u_k  = M_u[k];
-            M_d_k  = (is_deep && k >= k_dd_orig) ? M_d_base : 0.0f;
-            F_u_th = M_u_k * (th_u_col[k] - th_env[k]);
-            F_u_qv = M_u_k * (qv_u_col[k] - qv_env[k]);
+            mu_raw = M_u[k];
+            md_raw = (is_deep && k > k_dd_orig) ? M_d_base : 0.0f;
         } else {
-            // Linearly taper updraft & downdraft mass flux from cloud base (k_lcl) to 0 at surface
             float p_int = A_half[k] + B_half[k] * ps_val;
             float taper = fminf(fmaxf((ps_val - p_int) / fmaxf(ps_val - p_lcl_half, 500.0f), 0.0f), 1.0f);
-            M_u_k  = M_u_base * taper;
-            M_d_k  = is_deep ? (M_d_base * taper) : 0.0f;
-            F_u_th = M_u_k * (th_sub - th_env[k]);
-            F_u_qv = M_u_k * (qv_sub - qv_env[k]);
+            mu_raw = M_u_base * taper;
+            md_raw = (is_deep && k > k_dd_orig) ? (M_d_base * taper) : 0.0f;
         }
-
-        if (M_d_k < 0.0f) {
-            // Proper sign: M_d_k < 0 and (th_d < th_env, q_d < qv_env in BL) -> F_d_th > 0, F_d_qv > 0
-            // (cools & dries the sub-cloud BL with low-theta_e mid-tropospheric downdraft air!)
-            F_d_th = M_d_k * (th_d[k] - th_env[k]);
-            F_d_qv = M_d_k * (q_d[k]  - qv_env[k]);
-        }
-
-        // Phase 1C Fix: Explicit mass-flux CFL limiter (<= 0.45) prevents single-layer L90 overshoot!
         float dm_min = fminf(dm_lay[k - 1], dm_lay[k]);
-        float cfl_k  = (M_u_k + fabsf(M_d_k)) * dt_cu / fmaxf(dm_min, 1.0f);
-        float lim_k  = (cfl_k > 0.45f) ? (0.45f / cfl_k) : 1.0f;
+        float cfl_k  = (mu_raw + fabsf(md_raw)) * dt_cu / fmaxf(dm_min, 1.0f);
+        float lim_k  = (cfl_k > 0.40f) ? (0.40f / cfl_k) : 1.0f;
+        M_u_int[k]   = lim_k * mu_raw;
+        M_d_int[k]   = lim_k * md_raw;
+    }
+
+    // Guarantee monotone sub-cloud updraft mass-flux taper (M_u_int[k] >= M_u_int[k+1]) after CFL limiting
+    for (int k = k_lcl + 1; k < NZ; ++k) {
+        M_u_int[k] = fminf(M_u_int[k], M_u_int[k - 1]);
+    }
+
+    // Exact upward-integrated entraining sub-cloud updraft plume (k = NZ - 1 .. k_lcl + 1)
+    // Guarantees monotone, non-oscillatory BL compensating subsidence all the way to the lowest layer.
+    for (int k = NZ - 1; k > k_lcl; --k) {
+        float m_below = M_u_int[k + 1];
+        float m_top   = M_u_int[k];
+        float dm_ent  = fmaxf(m_top - m_below, 0.0f);
+        if (m_top > 1.0e-12f && k < NZ - 1) {
+            th_u_col[k] = (m_below * th_u_col[k + 1] + dm_ent * th_env[k]) / m_top;
+            qv_u_col[k] = (m_below * qv_u_col[k + 1] + dm_ent * qv_env[k]) / m_top;
+        } else {
+            th_u_col[k] = th_env[k];
+            qv_u_col[k] = qv_env[k];
+        }
+    }
+
+    // Internal interfaces [k_top + 1 .. NZ - 1]: strictly zero flux at k_top and surface (NZ)
+    for (int k = k_top + 1; k < NZ; ++k) {
+        float M_u_k  = M_u_int[k];
+        float M_d_k  = M_d_int[k];
+        float F_u_th = M_u_k * (th_u_col[k] - th_env[k - 1]);
+        float F_u_qv = M_u_k * (qv_u_col[k] - qv_env[k - 1]);
+        float F_d_th = (M_d_k < 0.0f) ? (M_d_k * (th_d[k - 1] - th_env[k])) : 0.0f;
+        float F_d_qv = (M_d_k < 0.0f) ? (M_d_k * (q_d[k - 1]  - qv_env[k])) : 0.0f;
 
         float exn_int = 0.5f * (exner[k - 1] + exner[k]);
-        flux_th[k] = lim_k * (F_u_th + F_d_th) * exn_int;
-        flux_qv[k] = lim_k * (F_u_qv + F_d_qv);
+        flux_th[k] = (F_u_th + F_d_th) * exn_int;
+        flux_qv[k] = (F_u_qv + F_d_qv);
     }
 
     // 10. Precompute Capped Anvil Detrainment across Top 3 Cloud Layers (k_top .. k_top+2)
@@ -459,21 +489,36 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
         }
     }
 
-    // Compute conservative moisture update
+    // Compute conservative moisture update with wet-bulb subsaturation cap on rain evaporation
     float qv_tent[NZ];
+    float dqv_dd_lay[NZ];
     float qv_col_before = 0.0f;
     float qv_col_tent   = 0.0f;
+    float actual_evap_mm = 0.0f;
+
+    for (int k = 0; k < NZ; ++k) dqv_dd_lay[k] = 0.0f;
 
     for (int k = k_top; k < NZ; ++k) {
         float dm         = dm_lay[k];
         float dqv_eddy   = (flux_qv[k + 1] - flux_qv[k]) * (dt_cu / dm);
         float dqv_precip = -(C_lay[k] * dt_cu / dm);
-        float dqv_dd     = (is_deep && k >= k_dd_orig && dm_dd_sum > 1.0f) ? ((evap_dd * dt_cu) / dm_dd_sum) : 0.0f;
-        float q_t        = fmaxf(qv_env[k] + dqv_eddy + dqv_precip + dqv_dd - det_sink_lay[k], 0.0f);
+        float q_pre_evap = fmaxf(qv_env[k] + dqv_eddy + dqv_precip - det_sink_lay[k], 0.0f);
+        float dqv_dd     = 0.0f;
+        if (is_deep && k >= k_dd_orig && dm_dd_sum > 1.0f && evap_dd > 0.0f) {
+            float dqv_dd_want = (evap_dd * dt_cu) / dm_dd_sum;
+            float subsat_cap  = fmaxf((0.95f * qsat_env[k] - q_pre_evap) / (1.0f + (LV / CP) * dqsat_env[k]), 0.0f);
+            dqv_dd            = fminf(dqv_dd_want, subsat_cap);
+            dqv_dd_lay[k]     = dqv_dd;
+            actual_evap_mm   += dqv_dd * dm;
+        }
+        float q_t        = fmaxf(q_pre_evap + dqv_dd, 0.0f);
         qv_tent[k]       = q_t;
         qv_col_before   += qv_env[k] * dm;
         qv_col_tent     += q_t * dm;
     }
+
+    // Reconcile surface rain with actual subsaturation-capped downdraft evaporation (exact water closure)
+    sfc_rain_mm = fmaxf(P_tot * dt_cu - actual_evap_mm, 0.0f);
 
     float target_col_qv = fmaxf(qv_col_before - sfc_rain_mm - detrain_mass_col, 0.0f);
     float actual_sink   = qv_col_before - target_col_qv;
@@ -499,11 +544,7 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
 
         float dth_eddy   = ((flux_th[k + 1] - flux_th[k]) * (dt_cu / dm)) / exner[k];
         float dth_latent = sink_ratio * (LV / (CP * exner[k])) * (C_lay[k] * dt_cu / dm);
-        float dth_dd     = 0.0f;
-        if (is_deep && k >= k_dd_orig && dm_dd_sum > 1.0f) {
-            float dqv_dd = sink_ratio * (evap_dd * dt_cu) / dm_dd_sum;
-            dth_dd = -(LV / (CP * exner[k])) * dqv_dd;
-        }
+        float dth_dd     = -(LV / (CP * exner[k])) * (sink_ratio * dqv_dd_lay[k]);
         float dth_detrain = 0.0f;
         int m_det = k - k_top;
         if (m_det >= 0 && m_det < 3 && det_kg[m_det] > 0.0f) {
@@ -547,7 +588,7 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
         rain_cv[idx2] += sfc_rain_mm;
     }
 
-    // 13. Strictly Momentum-Conserving Convective Momentum Transport (Gregory-Kershaw 1997)
+    // 13. Strictly Momentum-Conserving Upwind Convective Momentum Transport (Gregory-Kershaw 1997)
     if (ua != nullptr && ub != nullptr && k_top < k_lcl) {
         float ua_env[NZ], ub_env[NZ];
         for (int k = k_top; k < NZ; ++k) {
@@ -556,15 +597,30 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
             ub_env[k] = ub[idx3];
         }
 
-        float ua_base = 0.0f, ub_base = 0.0f;
+        float ua_base = 0.0f, ub_base = 0.0f, dm_sub_m = 0.0f;
         for (int k = k_lcl; k < NZ; ++k) {
-            ua_base += ua_env[k] * dm_lay[k];
-            ub_base += ub_env[k] * dm_lay[k];
+            ua_base  += ua_env[k] * dm_lay[k];
+            ub_base  += ub_env[k] * dm_lay[k];
+            dm_sub_m += dm_lay[k];
         }
-        ua_base *= inv_sub_dm;
-        ub_base *= inv_sub_dm;
+        float inv_sub_m = 1.0f / fmaxf(dm_sub_m, 1.0f);
+        ua_base *= inv_sub_m;
+        ub_base *= inv_sub_m;
 
         float ua_u[NZ], ub_u[NZ];
+        // Upward-integrated entraining sub-cloud momentum plume (k = NZ-1 .. k_lcl+1)
+        for (int k = NZ - 1; k > k_lcl; --k) {
+            float m_below = M_u_int[k + 1];
+            float m_top   = M_u_int[k];
+            float dm_ent  = fmaxf(m_top - m_below, 0.0f);
+            if (m_top > 1.0e-12f && k < NZ - 1) {
+                ua_u[k] = (m_below * ua_u[k + 1] + dm_ent * ua_env[k]) / m_top;
+                ub_u[k] = (m_below * ub_u[k + 1] + dm_ent * ub_env[k]) / m_top;
+            } else {
+                ua_u[k] = ua_env[k];
+                ub_u[k] = ub_env[k];
+            }
+        }
         ua_u[k_lcl] = ua_base;
         ub_u[k_lcl] = ub_base;
         const float c_pg = is_deep ? 0.70f : 0.50f;
@@ -576,6 +632,10 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
         }
 
         float ua_d[NZ], ub_d[NZ];
+        for (int k = k_top; k < NZ; ++k) {
+            ua_d[k] = ua_env[k];
+            ub_d[k] = ub_env[k];
+        }
         if (is_deep) {
             ua_d[k_dd_orig] = ua_env[k_dd_orig];
             ub_d[k_dd_orig] = ub_env[k_dd_orig];
@@ -593,27 +653,14 @@ extern "C" __global__ void cumulus_tiedtke_kernel(
             flux_ub[k] = 0.0f;
         }
         for (int k = k_top + 1; k < NZ; ++k) {
-            float M_u_k, M_d_k, F_u_a, F_u_b;
-            if (k <= k_lcl) {
-                M_u_k = M_u[k];
-                M_d_k = (is_deep && k >= k_dd_orig) ? M_d_base : 0.0f;
-                F_u_a = M_u_k * (ua_u[k] - ua_env[k]);
-                F_u_b = M_u_k * (ub_u[k] - ub_env[k]);
-            } else {
-                float p_int = A_half[k] + B_half[k] * ps_val;
-                float taper = fminf(fmaxf((ps_val - p_int) / fmaxf(ps_val - p_lcl_half, 500.0f), 0.0f), 1.0f);
-                M_u_k = M_u_base * taper;
-                M_d_k = is_deep ? (M_d_base * taper) : 0.0f;
-                F_u_a = M_u_k * (ua_base - ua_env[k]);
-                F_u_b = M_u_k * (ub_base - ub_env[k]);
-            }
-            float F_d_a = (M_d_k < 0.0f) ? (M_d_k * (ua_d[k] - ua_env[k])) : 0.0f;
-            float F_d_b = (M_d_k < 0.0f) ? (M_d_k * (ub_d[k] - ub_env[k])) : 0.0f;
-            float dm_min = fminf(dm_lay[k - 1], dm_lay[k]);
-            float cfl_m  = (M_u_k + fabsf(M_d_k)) * dt_cu / fmaxf(dm_min, 1.0f);
-            float lim    = (cfl_m > 0.45f) ? (0.45f / cfl_m) : 1.0f;
-            flux_ua[k] = lim * (F_u_a + F_d_a);
-            flux_ub[k] = lim * (F_u_b + F_d_b);
+            float M_u_k = M_u_int[k];
+            float M_d_k = M_d_int[k];
+            float F_u_a = M_u_k * (ua_u[k] - ua_env[k - 1]);
+            float F_u_b = M_u_k * (ub_u[k] - ub_env[k - 1]);
+            float F_d_a = (M_d_k < 0.0f) ? (M_d_k * (ua_d[k - 1] - ua_env[k])) : 0.0f;
+            float F_d_b = (M_d_k < 0.0f) ? (M_d_k * (ub_d[k - 1] - ub_env[k])) : 0.0f;
+            flux_ua[k] = F_u_a + F_d_a;
+            flux_ub[k] = F_u_b + F_d_b;
         }
 
         for (int k = k_top; k < NZ; ++k) {

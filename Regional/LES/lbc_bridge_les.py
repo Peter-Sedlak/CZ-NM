@@ -166,8 +166,8 @@ def build_les_lbcs_from_cznm_nc(
     sina_c = np.sin(alpha_c).astype(np.float32)
 
     # Compile GPU vertical log-p interpolation & Davies weights from Regional/src/grid_lbc.cu
-    nvrtc_opts = ("-std=c++17", f"-I{src_dir}", *NVRTC_DEFINES)
-    mod_lbc = cp.RawModule(code=(src_dir / "grid_lbc.cu").read_text(encoding="utf-8"), options=nvrtc_opts)
+    from src.gpu_backend import compile_raw_module_file
+    mod_lbc = compile_raw_module_file(src_dir / "grid_lbc.cu", include_dirs=(src_dir,), defines=NVRTC_DEFINES)
     k_vinterp = mod_lbc.get_function("kernel_vertical_interp_logp_column")
     k_davies = mod_lbc.get_function("kernel_compute_davies_weights_2d")
 
