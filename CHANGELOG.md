@@ -4,6 +4,16 @@ All notable changes to the public CZ-NM release are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-28
+
+Hotfix for Windows CUDA compilation failures caused by non-ASCII/Czech comments in `.cu`/`.cuh` files, plus CUDA 12.x/13.x and Python interpreter setup improvements.
+
+### Fixed
+- **Pure 7-bit ASCII CUDA/HIP sources (fixes `verify_gpu_backend.py` compile failures on non-UTF-8 Windows locales):** Translated/sanitized all Czech comments and Unicode symbols (`°`, `—`, diacritics) to pure ASCII across `Global/src/common.cuh`, `Global/src/dycore_hydro.cu`, `Global/src/surface_module.cu`, `Global/src/post_interp.cu`, `Global/src/phys/phys_held_suarez.cu`, `Global/src/phys/phys_micro.cu`, `Regional/src/da/radar_lhn.cu`, `Regional/src/phys/microphysics_phase2.cu`, `Regional/src/phys/ocean_oml.cu`, and `Regional/src/phys/shallow_cumulus.cu`.
+- **CUDA 12.x vs 13.x detection (`setup_cznm.py`, `requirements.txt`):** Detects the installed CUDA major version (`CUDA_PATH`, `nvcc --version`, `nvidia-smi`) and recommends `cupy-cuda13x` on CUDA 13.x instead of always suggesting `cupy-cuda12x`.
+- **Clearer missing-dependency errors & interpreter consistency (`setup_cznm.py`, `tools/verify_gpu_backend.py`):** Prints actionable `<sys.executable> -m pip install ...` hints when `numpy` or `cupy` is missing from the active Python interpreter instead of crashing with an import traceback, and updates the kernel-sweep timing message (`~30-120 s` on first compile).
+- **Documentation (`README.md`, `TUTORIAL.md`):** Fixed the `git clone` URL typo (`helipocitac` → `Peter-Sedlak`), updated `pip install` commands to `python -m pip` (plus Windows `py -3` tip), documented CUDA 13.x installation (`requirements-core.txt` + `cupy-cuda13x`), and corrected the first-run compile time estimate.
+
 ## [1.1.0] - 2026-12-27
 
 Full Linux support (NVIDIA CUDA + AMD Radeon ROCm/HIP), CZ-NM Studio security hardening, and Global/Regional physics fixes.

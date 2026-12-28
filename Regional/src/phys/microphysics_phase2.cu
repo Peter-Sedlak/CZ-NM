@@ -10,7 +10,7 @@
 //
 // Key Physical Formulations:
 // - Wegener-Bergeron-Findeisen (WBF) mixed-phase saturation adjustment
-// - Homogeneous freezing (T < -38°C) and Cooper/Meyers heterogeneous ice nucleation
+// - Homogeneous freezing (T < -38 C) and Cooper/Meyers heterogeneous ice nucleation
 // - Bigg supercooled rain freezing into graupel/hail
 // - Cloud ice aggregation to snow (qi -> qs)
 // - Vapor deposition / sublimation on snow, graupel, and hail
@@ -18,7 +18,7 @@
 // - Graupel collection of cloud water & rain (qc/qr + qg -> qg)
 // - Graupel conversion to hail under high liquid content (qg -> qh)
 // - Hail dry/wet collection of cloud water & rain (qc/qr + qh -> qh)
-// - Melting of snow, graupel, and hail (T > 0°C) into rain water with latent heat cooling
+// - Melting of snow, graupel, and hail (T > 0 C) into rain water with latent heat cooling
 // - Unconditionally stable bidiagonal implicit sedimentation for all 5 precipitating species
 // - Coordinate-relative unconditionally stable implicit vertical advection for all 6 species
 // - Equivalent radar reflectivity factor (REFL_10CM [dBZ]) with dielectric ice adjustments
@@ -32,7 +32,7 @@ extern "C" {
 // PHYSICAL & MICROPHYSICAL PARAMETERS
 // ==============================================================================
 constexpr float T_FREEZE        = 273.15f;   // Water freezing point [K]
-constexpr float T_HOM_FREEZE    = 235.15f;   // Homogeneous ice freezing point (-38°C) [K]
+constexpr float T_HOM_FREEZE    = 235.15f;   // Homogeneous ice freezing point (-38 C) [K]
 constexpr float RHO_SFC_REF     = 1.225f;    // Sea-level reference air density [kg/m^3]
 
 // Thresholds & Limits
@@ -84,7 +84,7 @@ __device__ inline float mp_esat_water(float t_k) {
 }
 
 /**
- * Saturation vapor pressure over ice [Pa] (Tetens / Murray for T < 0°C)
+ * Saturation vapor pressure over ice [Pa] (Tetens / Murray for T < 0 C)
  */
 __device__ inline float mp_esat_ice(float t_k) {
     float tc = t_k - T_FREEZE;
@@ -230,7 +230,7 @@ __global__ void kernel_microphysics_phase2_sources(
         float qsat_i = mp_qsat(esat_i, p);
 
         // ---------------------------------------------------------------------
-        // 1. HOMOGENEOUS FREEZING (T < -38°C / 235.15 K)
+        // 1. HOMOGENEOUS FREEZING (T < -38 C / 235.15 K)
         // ---------------------------------------------------------------------
         if (t_k < T_HOM_FREEZE && qc_val > 0.0f) {
             float dq_hom = qc_val * phys_scale;
@@ -245,7 +245,7 @@ __global__ void kernel_microphysics_phase2_sources(
         // 2. MIXED-PHASE SATURATION ADJUSTMENT (WBF PROCESS & PHASE PARTITIONING)
         // ---------------------------------------------------------------------
         if (t_k >= T_FREEZE) {
-            // Warm regime (T >= 0°C): Standard Newton-Raphson condensation / evaporation
+            // Warm regime (T >= 0 C): Standard Newton-Raphson condensation / evaporation
             float dqs_dt = (LV * qsat_w) / (RV * t_k * t_k);
             float denom = 1.0f + (LV / CP) * dqs_dt;
 
@@ -263,7 +263,7 @@ __global__ void kernel_microphysics_phase2_sources(
                 t_k = th * exner;
             }
         } else {
-            // Sub-freezing regime (T < 0°C): Mixed-Phase WBF adjustment
+            // Sub-freezing regime (T < 0 C): Mixed-Phase WBF adjustment
             // Fraction of ice saturation based on supercooling
             float alpha_ice = fminf(fmaxf((T_FREEZE - t_k) / (T_FREEZE - T_HOM_FREEZE), 0.0f), 1.0f);
             float qsat_eff = (1.0f - alpha_ice) * qsat_w + alpha_ice * qsat_i;
@@ -492,7 +492,7 @@ __global__ void kernel_microphysics_phase2_sources(
             }
         } else {
             // -----------------------------------------------------------------
-            // 5. MELTING OF SOLID HYDROMETEORS (T > 0°C -> qr)
+            // 5. MELTING OF SOLID HYDROMETEORS (T > 0 C -> qr)
             // -----------------------------------------------------------------
             float t_diff = t_k - T_FREEZE;
 

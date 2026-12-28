@@ -115,7 +115,7 @@ __device__ inline int idx3D(int k, int p, int i, int j) {
     return k * TOTAL_2D + idx2D(p, i, j);
 }
 
-// 4. řád centrální diference v ose alpha (i) a beta (j)
+// 4th-order centered differences along alpha (i) and beta (j)
 __device__ inline float diff4_alpha_3d(const float* __restrict__ f, int k, int p, int i, int j, float inv_12da) {
     return (-f[idx3D(k, p, i + 2, j)] + 8.0f * f[idx3D(k, p, i + 1, j)]
             - 8.0f * f[idx3D(k, p, i - 1, j)] + f[idx3D(k, p, i - 2, j)]) * inv_12da;
@@ -126,7 +126,7 @@ __device__ inline float diff4_beta_3d(const float* __restrict__ f, int k, int p,
             - 8.0f * f[idx3D(k, p, i, j - 1)] + f[idx3D(k, p, i, j - 2)]) * inv_12da;
 }
 
-// 4. řád izotropní biharmonické hyperviskozity (-0.5 * (d4a + d4b + 2*d2a*d2b)) pro tlumení 2*dx šumu
+// 4th-order isotropic biharmonic hyperviscosity (-0.5 * (d4a + d4b + 2*d2a*d2b)) to damp 2*dx noise
 __device__ inline float hypervis4_3d(const float* __restrict__ f, int k, int p, int i, int j) {
     float c   = f[idx3D(k, p, i, j)];
     float im1 = f[idx3D(k, p, i - 1, j)], ip1 = f[idx3D(k, p, i + 1, j)];
@@ -138,7 +138,7 @@ __device__ inline float hypervis4_3d(const float* __restrict__ f, int k, int p, 
     float d2ab = -(diag - 2.0f * (im1 + ip1 + jm1 + jp1) + 4.0f * c);
     return 0.5f * (d4a + d4b + 2.0f * d2ab);
 }
-// Upwind 3. řádu (UP3) pro bezkmitovou advekci skalárů na ostrých frontách
+// 3rd-order upwind (UP3) for oscillation-free scalar advection across sharp fronts
 template <typename T>
 __device__ inline float up3_alpha_3d(const T* __restrict__ f, int k, int p, int i, int j, float ua, float inv_6da) {
     if (ua >= 0.0f) {
@@ -160,21 +160,21 @@ __device__ inline float up3_beta_3d(const T* __restrict__ f, int k, int p, int i
                - 3.0f * elem_to_f32(f[idx3D(k, p, i, j)])     - 2.0f * elem_to_f32(f[idx3D(k, p, i, j - 1)])) * inv_6da;
     }
 }
-// Vertikální Upwind 3. řádu (UP3) v souřadnici sigma (pro vnitřní hladiny 2 <= k <= NZ-3)
+// Vertical 3rd-order upwind (UP3) in sigma coordinate (interior levels 2 <= k <= NZ-3)
 template <typename T>
 __device__ inline float up3_sigma_3d(const T* __restrict__ f, int k, int p, int i, int j, float sdot_mid, float inv_dsig) {
     if (k >= 2 && k <= NZ - 3) {
         if (sdot_mid > 0.0f) {
-            // Klesavý pohyb (sdot > 0, index k roste směrem k zemi): čteme více ze směru k-2, k-1
+            // Downward motion (sdot > 0, index k increases toward ground): bias stencil toward k-2, k-1
             return ( 2.0f * elem_to_f32(f[idx3D(k + 1, p, i, j)]) + 3.0f * elem_to_f32(f[idx3D(k, p, i, j)])
                    - 6.0f * elem_to_f32(f[idx3D(k - 1, p, i, j)]) + 1.0f * elem_to_f32(f[idx3D(k - 2, p, i, j)])) * (inv_dsig / 6.0f);
         } else {
-            // Výstupný pohyb (sdot < 0, proudění zdola z k+1, k+2 nahoru)
+            // Upward motion (sdot < 0, flow from k+1, k+2 upward)
             return (-1.0f * elem_to_f32(f[idx3D(k + 2, p, i, j)]) + 6.0f * elem_to_f32(f[idx3D(k + 1, p, i, j)])
                    - 3.0f * elem_to_f32(f[idx3D(k, p, i, j)])     - 2.0f * elem_to_f32(f[idx3D(k - 1, p, i, j)])) * (inv_dsig / 6.0f);
         }
     } else {
-        // Bezpečný Upwind 1. řádu u horní (k=0,1) a spodní (k=NZ-2,NZ-1) hranice domény
+        // Safe 1st-order upwind near top (k=0,1) and bottom (k=NZ-2,NZ-1) domain boundaries
         if (sdot_mid > 0.0f && k > 0) {
             return (elem_to_f32(f[idx3D(k, p, i, j)]) - elem_to_f32(f[idx3D(k - 1, p, i, j)])) * inv_dsig;
         } else if (sdot_mid < 0.0f && k < NZ - 1) {

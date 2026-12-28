@@ -29,17 +29,21 @@ All static datasets download and cache automatically into your configured `stati
 
 ## Quick Start
 
-### Windows (NVIDIA CUDA 12.x)
+### Windows (NVIDIA CUDA 12.x / 13.x)
 
 ```bash
 # 0. Clone the repository (recommended over browser ZIP download)
-git clone https://github.com/helipocitac/CZ-NM.git
+git clone https://github.com/Peter-Sedlak/CZ-NM.git
 cd CZ-NM
 
-# 1. Install dependencies (Python 3.10+, CUDA 12.x toolkit + CuPy)
-pip install -r requirements.txt
+# 1. Install dependencies using the SAME Python interpreter you run scripts with
+#    (CUDA 12.x default; if you have CUDA 13.x, install requirements-core.txt + cupy-cuda13x)
+python -m pip install -r requirements.txt
+# CUDA 13.x alternative:
+#   python -m pip install -r requirements-core.txt
+#   python -m pip install cupy-cuda13x
 
-# 2. Verify GPU backend & all kernels (~15 s)
+# 2. Verify GPU backend & all kernels (first compile takes ~30-120 s)
 python tools/verify_gpu_backend.py
 
 # 3. Interactive setup: verify GPU, choose storage directories (outputs/LBCs/static cache),
@@ -50,10 +54,12 @@ python setup_cznm.py
 python cznm_studio.py
 ```
 
+*Tip on Windows: if `python` is not found or says `numpy` is missing even though it's installed, use `py -3` consistently (e.g. `py -3 -m pip install -r requirements.txt` and `py -3 tools/verify_gpu_backend.py`) so `pip` and `python` target the same interpreter.*
+
 ### Linux (NVIDIA CUDA & AMD Radeon ROCm / HIP)
 
 ```bash
-git clone https://github.com/helipocitac/CZ-NM.git
+git clone https://github.com/Peter-Sedlak/CZ-NM.git
 cd CZ-NM
 
 # Auto-detects NVIDIA CUDA or AMD ROCm, installs matching CuPy wheel,

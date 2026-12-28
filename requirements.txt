@@ -1,5 +1,6 @@
 # Default NVIDIA CUDA 12.x stack (Windows & Linux)
-# For AMD Radeon on Linux (ROCm/HIP), install requirements-core.txt + matching cupy-rocm wheel,
-# or run: ./setup_linux.sh --backend rocm
+# - If you have CUDA 13.x installed, install requirements-core.txt + cupy-cuda13x instead.
+# - For AMD Radeon on Linux (ROCm/HIP), install requirements-core.txt + matching cupy-rocm wheel,
+#   or run: ./setup_linux.sh --backend rocm
 -r requirements-core.txt
 cupy-cuda12x>=13.0

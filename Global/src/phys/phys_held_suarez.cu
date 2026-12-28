@@ -73,7 +73,7 @@ extern "C" __global__ void held_suarez_forcing_kernel(
     }
 }
 
-// 5. Rekonstrukce fyzikální zonální (u_lon) a meridionální (v_lat) složky větru z kovariantních (ua, ub)
+// 5. Reconstruct physical zonal (u_lon) and meridional (v_lat) wind components from covariant (ua, ub)
 extern "C" __global__ void reconstruct_wind_kernel(
     const float* __restrict__ ua_cov,
     const float* __restrict__ ub_cov,

@@ -1,5 +1,5 @@
 /*
- * ocean_oml.cu — GPU Shelf-Aware 2-Layer Pollard-Rhines-Thompson / PWP 1D Ocean OML
+ * ocean_oml.cu - GPU Shelf-Aware 2-Layer Pollard-Rhines-Thompson / PWP 1D Ocean OML
  * =================================================================================
  * Phase 3A Scientific Upgrades:
  *   1. Real 2D ocean bathymetry cap H_bathy(i,j) on mixed-layer depth (prevents

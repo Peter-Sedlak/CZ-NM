@@ -18,6 +18,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,32 @@ def _free_gb(path: Path) -> str:
         return "unknown free space"
 
 
+def _detect_cuda_major(cuda_path: str) -> int | None:
+    """Best-effort detection of installed CUDA toolkit major version (e.g. 12 or 13)."""
+    if cuda_path:
+        m = re.search(r"v(\d+)\.\d+", cuda_path, flags=re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    nvcc = shutil.which("nvcc")
+    if nvcc:
+        try:
+            out = subprocess.check_output([nvcc, "--version"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+            m = re.search(r"release\s+(\d+)\.\d+", out, flags=re.IGNORECASE)
+            if m:
+                return int(m.group(1))
+        except Exception:
+            pass
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.check_output(["nvidia-smi"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+            m = re.search(r"CUDA Version:\s*(\d+)\.\d+", out, flags=re.IGNORECASE)
+            if m:
+                return int(m.group(1))
+        except Exception:
+            pass
+    return None
+
+
 def check_environment() -> bool:
     print("=" * 76)
     print("  CZ-NM ENVIRONMENT & GPU CHECK (NVIDIA CUDA / AMD ROCm)")
@@ -69,13 +96,16 @@ def check_environment() -> bool:
     from src.platform_paths import configure_cuda_env
     from src.gpu_backend import configure_rocm_env, detect_gpu_info
 
+    cuda_major: int | None = None
     gpu = detect_gpu_info()
     if gpu["vendor"] == "amd":
         rocm_path, rocm_inc = configure_rocm_env()
         print(f"  ROCm   : {rocm_path or 'NOT DETECTED (install ROCm on Linux)'} | include: {rocm_inc or 'missing'}")
     else:
         cuda_path, cuda_inc = configure_cuda_env()
-        print(f"  CUDA   : {cuda_path or 'NOT DETECTED (set CUDA_PATH)'} | include: {cuda_inc or 'missing'}")
+        cuda_major = _detect_cuda_major(cuda_path or "")
+        ver_s = f" (CUDA {cuda_major}.x)" if cuda_major else ""
+        print(f"  CUDA   : {cuda_path or 'NOT DETECTED (set CUDA_PATH)'}{ver_s} | include: {cuda_inc or 'missing'}")
 
     if gpu["detected"]:
         arch_s = f" ({gpu['arch']})" if gpu.get("arch") else ""
@@ -88,8 +118,10 @@ def check_environment() -> bool:
     else:
         print("  GPU    : No NVIDIA (nvidia-smi) or AMD (rocm-smi/rocminfo) GPU detected")
 
+    cupy_pkg = "cupy-cuda13x" if cuda_major == 13 else "cupy-cuda12x"
     missing = []
     for mod, pip_name in REQUIRED_PKGS:
+        pkg_hint = cupy_pkg if mod == "cupy" else pip_name
         try:
             importlib.import_module(mod)
             print(f"  [OK]      {mod}")
@@ -99,11 +131,13 @@ def check_environment() -> bool:
                 print(f"  [MISSING] {mod}  (install: {hint})")
                 missing.append("cupy-rocm-6-x")
             else:
-                print(f"  [MISSING] {mod}  (install: pip install {pip_name})")
-                missing.append(pip_name)
+                print(f"  [MISSING] {mod}  (install: {sys.executable} -m pip install {pkg_hint})")
+                missing.append(pkg_hint)
 
     if missing:
-        print(f"\n  Missing packages detected. Install with:\n    pip install {' '.join(missing)}")
+        print(f"\n  Missing packages detected for this Python interpreter. Install with:\n    \"{sys.executable}\" -m pip install {' '.join(missing)}")
+        if cuda_major == 13:
+            print("  Note: CUDA 13.x detected — use cupy-cuda13x (or install CUDA 12.x alongside cupy-cuda12x).")
     return len(missing) == 0
 
 

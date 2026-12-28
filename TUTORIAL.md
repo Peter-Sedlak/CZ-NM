@@ -5,15 +5,20 @@ This guide walks through initial setup, storage configuration, and running Globa
 ## 1. Prerequisites
 
 - **GPU:** 8 GB+ VRAM (12 GB+ recommended):
-  - **NVIDIA (Windows or Linux):** CUDA 12.x toolkit (`cupy-cuda12x`)
+  - **NVIDIA (Windows or Linux):** CUDA 12.x (`cupy-cuda12x`) or CUDA 13.x (`cupy-cuda13x`)
   - **AMD Radeon (Linux ROCm 6.x / 7.x):** RX 6000 (RDNA2), RX 7000 (RDNA3), RX 9000 (RDNA4), Radeon PRO, or Instinct (`cupy-rocm-*`)
 - **Python:** 3.10+
 
 ### Windows (NVIDIA CUDA)
 
 ```bash
-pip install -r requirements.txt
-python tools/verify_gpu_backend.py
+# Use `python -m pip` (or `py -3 -m pip`) so pip matches your active interpreter:
+python -m pip install -r requirements.txt
+# If you have CUDA 13.x installed instead of 12.x:
+#   python -m pip install -r requirements-core.txt
+#   python -m pip install cupy-cuda13x
+
+python tools/verify_gpu_backend.py   # first compile sweeps all kernels (~30-120 s)
 ```
 
 ### Linux (NVIDIA CUDA or AMD Radeon ROCm)

@@ -1,7 +1,7 @@
 // src/dycore_hydro.cu - 3D Hydrostaticke Dynamicke Jadro s Hybridnimi sigma-p souradnicemi (Simmons & Burridge 1981)
 #include "common.cuh"
 
-// 1a. Standardní hydrostatický integrátor geopotenciálu Phi (k = NZ-1 .. 0) pro zpětnou kompatibilitu
+// 1a. Standard hydrostatic geopotential integrator Phi (k = NZ-1 .. 0) for backward compatibility
 extern "C" __global__ void hydrostatic_phi_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ phis,
@@ -42,7 +42,7 @@ extern "C" __global__ void hydrostatic_phi_kernel(
     }
 }
 
-// 1b. Hydrostatický integrátor s referenční separací atmosféry pro eliminaci Simmons-Burridge PGF chyby
+// 1b. Hydrostatic integrator with reference atmosphere separation to eliminate Simmons-Burridge PGF error
 extern "C" __global__ void hydrostatic_phi_split_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ phis,
@@ -67,7 +67,7 @@ extern "C" __global__ void hydrostatic_phi_split_kernel(
     int idx2 = idx2D(p, i, j);
     float ps_val = ps[idx2];
     float phi_interface = phis[idx2];
-    float phi_prime_interface = 0.0f; // Poruchový geopotenciál začíná na nule bez orografického schodu!
+    float phi_prime_interface = 0.0f; // Perturbation geopotential starts at zero without an orographic step!
 
     for (int k = NZ - 1; k >= 0; --k) {
         float p_top = A_half[k]     + B_half[k]     * ps_val;
@@ -94,7 +94,7 @@ extern "C" __global__ void hydrostatic_phi_split_kernel(
         phi[idx3]     = phi_interface + alpha_k * RD * Tv_k;
         phi_interface += d_phi;
 
-        // Perturbace virtuální teploty vůči referenčnímu profilu T_ref = 270.0 K (optional; skip DRAM write when unused)
+        // Virtual temperature perturbation relative to reference profile T_ref = 270.0 K (optional; skip DRAM write when unused)
         if (phi_prime != nullptr) {
             float Tv_prime = Tv_k - 270.0f;
             float d_phi_prime = RD * Tv_prime * ln_p_ratio;
@@ -104,7 +104,7 @@ extern "C" __global__ void hydrostatic_phi_split_kernel(
     }
 }
 
-// 2a. Původní 3D Diagnostika pro zpětnou kompatibilitu benchmarků
+// 2a. Legacy 3D diagnostics for benchmark backward compatibility
 extern "C" __global__ void hydro3d_diagnostics_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ u_alpha,
@@ -155,7 +155,7 @@ extern "C" __global__ void hydro3d_diagnostics_kernel(
     energy[idx3] = phi[idx3] + K;
 }
 
-// 2b. Plná 3D Diagnostika: hmotnostní toky, mechanická energie, kontravariantní vítr a škálované toky pro 3D divergenci
+// 2b. Full 3D diagnostics: mass fluxes, mechanical energy, contravariant wind, and scaled fluxes for 3D divergence
 extern "C" __global__ void hydro3d_diagnostics_split_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ u_alpha,
@@ -230,7 +230,7 @@ extern "C" __global__ void hydro3d_diagnostics_split_kernel(
     }
 }
 
-// 3a. Rovnice kontinuity sloupce a vertikální pohyb W = (eta_dot * dp/deta)
+// 3a. Column continuity equation and vertical motion W = (eta_dot * dp/deta)
 extern "C" __global__ void hydro3d_continuity_sdot_kernel(
     const float* __restrict__ ps,
     const float* __restrict__ sqrtG,
@@ -289,7 +289,7 @@ extern "C" __global__ void hydro3d_continuity_sdot_kernel(
         float p_bot = A_half[k + 1] + B_half[k + 1] * ps_val;
         float dp_lay = fmaxf(p_bot - p_top, 1.0f);
 
-        // sdot je vertikální layer-crossing rychlost v 1/s pro advekční operátor
+        // sdot is vertical layer-crossing velocity in 1/s for the advection operator
         float sdot_raw = W_interface / dp_lay;
         sdot[idx3D(k, p, i, j)] = fminf(fmaxf(sdot_raw, -max_sdot), max_sdot);
     }
@@ -585,7 +585,7 @@ extern "C" __global__ void precompute_pgf2d_kernel(
                         +        (phis[ib_m2] + RT_REF * lps_bm2)) * inv_12da;
 }
 
-// 3b. 3D Vrstevní divergence rychlosti D_k = (1/sqrtG) * [ d(sqrtG*ua)/da + d(sqrtG*ub)/db ]
+// 3b. 3D layer velocity divergence D_k = (1/sqrtG) * [ d(sqrtG*ua)/da + d(sqrtG*ub)/db ]
 extern "C" __global__ void hydro3d_layer_divergence_kernel(
     const float* __restrict__ sqrtG,
     const float* __restrict__ u_scaled_alpha,
@@ -612,7 +612,7 @@ extern "C" __global__ void hydro3d_layer_divergence_kernel(
     div_3d[idx3] = (dUa_da + dUb_db) / sqrtG[idx2];
 }
 
-// 4. Sdílená výpočetní logika 3D RHS dynamického jádra s vrstevním tlumením divergence a referenční PGF
+// 4. Shared 3D dynamical-core RHS logic with layer divergence damping and reference PGF
 __device__ inline void compute_hydro3d_rhs(
     int i, int j, int k, int p,
     const float* __restrict__ lat,
@@ -706,7 +706,7 @@ __device__ inline void compute_hydro3d_rhs(
     float dua_db = diff4_beta_3d(u_alpha,  k, p, i, j, inv_12da);
     float abs_vort = (dub_da - dua_db) * inv_sG + 2.0f * OMEGA * sinf(lat[idx2]);
 
-    // Horizontální advekce skalárů schématem Upwind 3. řádu
+    // Horizontal scalar advection via 3rd-order upwind (UP3)
     float dth_da = up3_alpha_3d(theta, k, p, i, j, ua, inv_6da);
     float dth_db = up3_beta_3d(theta,  k, p, i, j, ub, inv_6da);
     float h_adv_th = -(ua * dth_da + ub * dth_db);
@@ -715,7 +715,7 @@ __device__ inline void compute_hydro3d_rhs(
     float dqv_db = up3_beta_3d(qv,  k, p, i, j, ub, inv_6da);
     float h_adv_qv = -(ua * dqv_da + ub * dqv_db);
 
-    // Vertikální advekce 3. řádu (UP3)
+    // Vertical 3rd-order upwind (UP3) advection
     float sdot_bot = (k < NZ - 1) ? sdot[idx3] : 0.0f;
     float sdot_top = (k > 0)      ? sdot[idx3D(k - 1, p, i, j)] : 0.0f;
     if (k > 0) {
@@ -818,7 +818,7 @@ __device__ inline void compute_hydro3d_rhs(
     st_aux(rhs_ub,    idx3, -sG * abs_vort * ua + pgf_b + v_adv_ub + diss_ub + div_damp_b);
 }
 
-// 4a. Původní 3D RHS kernel pro zpětnou kompatibilitu benchmarků
+// 4a. Legacy 3D RHS kernel for benchmark backward compatibility
 extern "C" __global__ void hydro3d_rhs_kernel(
     const float* __restrict__ lat,
     const float* __restrict__ sqrtG,
@@ -856,7 +856,7 @@ extern "C" __global__ void hydro3d_rhs_kernel(
     );
 }
 
-// 4b. Plně tlumený 3D RHS kernel pro operativní předpovědi a S2S simulace
+// 4b. Fully damped 3D RHS kernel for operational forecasts and S2S simulations
 extern "C" __global__ void hydro3d_rhs_damped_kernel(
     const float* __restrict__ lat,
     const float* __restrict__ sqrtG,
@@ -1399,7 +1399,7 @@ extern "C" __global__ void hydro3d_rhs_momentum_fused_kernel(
     }
 }
 
-// 5. Časový integrátor RK3
+// 5. RK3 time integrator
 extern "C" __global__ void rk3_step_3d_kernel(
     const float* __restrict__ f_base,
     const float* __restrict__ rhs,
@@ -1419,7 +1419,7 @@ extern "C" __global__ void rk3_step_3d_kernel(
     f_out[idx] = f_base[idx] + dt_stage * rhs[idx];
 }
 
-// 6. Globální konzervativní korektor suché hmoty pro sezónní běhy
+// 6. Global conservative dry-mass fixer for seasonal runs
 extern "C" __global__ void apply_mass_fixer_kernel(
     float* __restrict__ ps,
     float scale_factor
@@ -1435,7 +1435,7 @@ extern "C" __global__ void apply_mass_fixer_kernel(
     ps[idx2] = P_TOP + dry_mass * scale_factor;
 }
 
-// 7. 3D Advekce pasivních a aktivních stopovačů (tracerů jako qc, ozon) schématem UP3
+// 7. 3D UP3 advection of passive and active tracers (e.g., qc, ozone)
 extern "C" __global__ void advect_tracer_3d_kernel(
     const float* __restrict__ ua_contra,
     const float* __restrict__ ub_contra,
@@ -1482,7 +1482,7 @@ extern "C" __global__ void advect_tracer_3d_kernel(
     rhs_tracer[idx3] = h_adv + v_adv;
 }
 
-// 8. Sloupcový operátor vyvážení divergence hmoty (tlumení akustického rázu a Lambovy vlny)
+// 8. Column mass-divergence balancing operator (damps acoustic shock and Lamb waves)
 extern "C" __global__ void apply_div_balance_step_kernel(
     const float* __restrict__ rhs_ps,
     float* __restrict__ ua,

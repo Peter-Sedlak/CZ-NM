@@ -10,17 +10,17 @@
 //
 // Key Physical Features:
 // 1. Separate Saturation Vapor Pressures (Tetens for liquid, Murray/Murphy-Koop for ice).
-// 2. Homogeneous Freezing of all supercooled liquid water at T < -38 °C (235.15 K).
-// 3. Heterogeneous Ice Crystal Nucleation (Cooper 1986) for T < 0 °C in ice-supersaturated air.
+// 2. Homogeneous Freezing of all supercooled liquid water at T < -38 C (235.15 K).
+// 3. Heterogeneous Ice Crystal Nucleation (Cooper 1986) for T < 0 C in ice-supersaturated air.
 // 4. Ice Crystal Vapor Deposition / Sublimation with psychrometric adjustment.
 // 5. Cloud Droplet Condensation / Evaporation with psychrometric latent heat feedback.
-// 6. Bergeron-Findeisen (WBF) Mixed-Phase Process (-38 °C < T < 0 °C): supercooled water evaporates
+// 6. Bergeron-Findeisen (WBF) Mixed-Phase Process (-38 C < T < 0 C): supercooled water evaporates
 //    to deposit onto ice crystals.
 // 7. Autoconversion: Cloud water -> Rain (Kessler 1969; qc_crit = 0.5 g/kg).
 // 8. Autoconversion: Cloud ice -> Snow Aggregation (Lin et al. 1983; qi_crit = 0.1 g/kg, T-dependent).
 // 9. Continuous Accretion: Rain collecting qc, Snow riming qc, Snow collecting qi.
-// 10. Snow Melting (qs -> qr) in warm layers (T > 0 °C) absorbing latent heat of fusion.
-// 11. Rain Freezing (qr -> qs) in sub-freezing layers (T < 0 °C).
+// 10. Snow Melting (qs -> qr) in warm layers (T > 0 C) absorbing latent heat of fusion.
+// 11. Rain Freezing (qr -> qs) in sub-freezing layers (T < 0 C).
 // 12. Sub-Cloud Rain Evaporation & Snow Sublimation in unsaturated air below cloud base.
 // 13. Unconditionally Stable, Positive-Definite, Strictly Conservative Implicit Upwind Vertical
 //     Sedimentation Sweep for qr, qs, qi.
@@ -132,7 +132,7 @@ extern "C" __global__ void microphysics_5class_kernel(
         float dz_lay_k     = fmaxf(dp_lay[k] / (rho_lay[k] * GRAV), 20.0f);
         float aero_dz_norm = 250.0f / dz_lay_k;
 
-        // A. Homogeneous Freezing of all liquid water at T < -38 °C (235.15 K)
+        // A. Homogeneous Freezing of all liquid water at T < -38 C (235.15 K)
         if (T < 235.15f && qc_k > 1.0e-9f) {
             qi_k += qc_k;
             th_k += (LF_MELT / (CP * exn)) * qc_k;
@@ -218,7 +218,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             qsi   = qsat_from_es(esat_ice(T),   p_pa);
         }
 
-        // E. Bergeron-Findeisen Mixed-Phase Process (-38 °C < T < 0 °C), strictly gated on qv > qsi
+        // E. Bergeron-Findeisen Mixed-Phase Process (-38 C < T < 0 C), strictly gated on qv > qsi
         {
             float q_ice_berg = qi_k + 0.5f * qs_k;
             if (T >= 235.15f && T < 273.15f && qc_k > 1.0e-7f && q_ice_berg > 1.0e-7f && qv_k > qsi) {
@@ -270,7 +270,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             qc_k -= dq_acc_r;
             qr_k += dq_acc_r;
         }
-        // 2. Snow collecting cloud water (riming: qc + qs -> qs, strictly supercooled T < 0 °C)
+        // 2. Snow collecting cloud water (riming: qc + qs -> qs, strictly supercooled T < 0 C)
         if (qs_k > 1.0e-6f && qc_k > 1.0e-7f && T < 273.15f) {
             float dq_acc_s = qc_k * (1.0f - expf(-1.8f * powf(qs_k, 0.875f) * dt));
             qc_k -= dq_acc_s;
@@ -285,7 +285,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             qs_k += dq_acc_i;
         }
 
-        // I. Melting of Cloud Ice (qi -> qc) & Falling Snow (qs -> qr) in warm layers (T > 0 °C)
+        // I. Melting of Cloud Ice (qi -> qc) & Falling Snow (qs -> qr) in warm layers (T > 0 C)
         if (T > 273.15f) {
             float max_melt_tot = (CP * (T - 273.15f)) / LF_MELT;
             if (qi_k > 1.0e-9f && max_melt_tot > 0.0f) {
@@ -307,7 +307,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             }
         }
 
-        // J. Freezing of Rain into Snow/Ice in cold air (T < 0 °C)
+        // J. Freezing of Rain into Snow/Ice in cold air (T < 0 C)
         if constexpr (true) {
             // Exp 6: Smooth Bigg-style rain freezing below -2 C with exact thermal equilibrium cap (never overshoots 0 C)
             if (T < 271.15f && qr_k > 1.0e-7f) {
@@ -425,7 +425,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             }
             float V_i = fminf(fmaxf(0.15f * rho_fac, 0.05f), 0.5f);
 
-            // In-flight melting of incoming snow/ice when entering warm layers (T > 0 °C)
+            // In-flight melting of incoming snow/ice when entering warm layers (T > 0 C)
             // before computing outgoing solid flux, conserving latent heat of fusion.
             float qs_in = qs_col[k] + Fin_qs * (dt_sed / dm);
             float qi_in = qi_col[k] + Fin_qi * (dt_sed / dm);
@@ -434,7 +434,7 @@ extern "C" __global__ void microphysics_5class_kernel(
             if (T_k[k] > 273.15f && (qs_in > 1.0e-9f || qi_in > 1.0e-9f)) {
                 float T_diff = T_k[k] - 273.15f;
                 float max_melt = (CP * T_diff) / LF_MELT;
-                // Cloud ice melts rapidly above 0 °C
+                // Cloud ice melts rapidly above 0 C
                 if (qi_in > 1.0e-9f && max_melt > 0.0f) {
                     float dm_i = fminf(qi_in, max_melt);
                     qi_in -= dm_i;
@@ -479,7 +479,7 @@ extern "C" __global__ void microphysics_5class_kernel(
         }
 
         // Surface Precipitation Accumulation (kg/m2 = mm liquid or mm SWE solid)
-        // Smooth warm-surface melt guard across +0.5 .. +2.0 °C prevents any residual solid fallout in warm air
+        // Smooth warm-surface melt guard across +0.5 .. +2.0 C prevents any residual solid fallout in warm air
         float solid_sfc = (Fin_qs + Fin_qi) * dt_sed;
         float rain_sfc  = Fin_qr * dt_sed;
         float T_bot_sfc = T_k[NZ - 1];

@@ -273,7 +273,7 @@ __global__ void kernel_shallow_cumulus(
                 k_top = k;
                 z_top_cont = z_agl[k];
             } else if (w_u2 > 0.0f && (cld_depth > CU_DEPTH_ABORT || z_agl[k] > CU_TOP_AGL_MAX + 800.0f)) {
-                // Genuine deep convection (>4.4 km) — hand off cleanly to deep_cumulus without a mid-depth dead zone
+                // Genuine deep convection (>4.4 km) - hand off cleanly to deep_cumulus without a mid-depth dead zone
                 clear_col();
                 return;
             } else {

@@ -24,7 +24,12 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    print(f"ERROR: 'numpy' is not installed in this Python interpreter ({sys.executable}).")
+    print(f"Install dependencies with:\n  \"{sys.executable}\" -m pip install -r requirements.txt")
+    raise SystemExit(1)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GLOBAL_SRC = REPO_ROOT / "Global" / "src"
@@ -111,7 +116,13 @@ extern "C" __global__ void test_subwarp32_ops(
 
 
 def run_numeric_tests(cuda_inc: str) -> None:
-    import cupy as cp
+    try:
+        import cupy as cp
+    except ImportError:
+        print(f"\nERROR: 'cupy' is not installed in this Python interpreter ({sys.executable}).")
+        print(f"Install CUDA 12.x: \"{sys.executable}\" -m pip install cupy-cuda12x")
+        print(f"Install CUDA 13.x: \"{sys.executable}\" -m pip install cupy-cuda13x")
+        raise SystemExit(1)
 
     print("\n[1/2] Running GPU numerical primitive self-tests...")
 
@@ -166,7 +177,8 @@ def run_numeric_tests(cuda_inc: str) -> None:
 
 
 def run_compile_sweep(cuda_inc: str, quick: bool) -> int:
-    print(f"\n[2/2] Compiling CZ-NM GPU kernels ({'quick smoke sweep' if quick else 'full suite'})...")
+    msg = "quick smoke sweep" if quick else "full suite - first run may take 30-120 s"
+    print(f"\n[2/2] Compiling CZ-NM GPU kernels ({msg})...")
 
     global_defs_fp32 = ("-DN_CUBE_CONFIG=160", "-DNZ_CONFIG=90", "-DCZNM_BF16_LEVEL=0", "-DDT_DYN_CONFIG=120.0f")
     global_defs_bf16 = ("-DN_CUBE_CONFIG=160", "-DNZ_CONFIG=90", "-DCZNM_BF16_LEVEL=1", "-DDT_DYN_CONFIG=120.0f")

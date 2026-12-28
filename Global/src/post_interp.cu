@@ -98,7 +98,7 @@ extern "C" __global__ void reconstruct_wind_kernel(
 }
 
 // -----------------------------------------------------------------------------
-// Thermodynamic helper functions (Bolton 1980 / RK2 moist adiabat — matches WRFWEB gpu_diagnostics.cu)
+// Thermodynamic helper functions (Bolton 1980 / RK2 moist adiabat - matches WRFWEB gpu_diagnostics.cu)
 // -----------------------------------------------------------------------------
 __device__ inline float post_es_hpa(float tc) {
     float t = fminf(fmaxf(tc, -85.0f), 55.0f);
@@ -886,7 +886,7 @@ extern "C" __global__ void column_cfl_diagnostics_kernel(
 
 // -----------------------------------------------------------------------------
 // 7. Fused Global NWP Column Diagnostics (PWAT, Cloud Cover Tot/Low/Mid/High,
-//    MUCAPE, SBCAPE, SBCIN, 0-1/0-3/0-6 km Bulk Wind Shear) — 0 MB 3D scratch!
+//    MUCAPE, SBCAPE, SBCIN, 0-1/0-3/0-6 km Bulk Wind Shear) - 0 MB 3D scratch!
 // -----------------------------------------------------------------------------
 extern "C" __global__ void compute_nwp_column_diag_kernel(
     const float* __restrict__ ps,

@@ -1,4 +1,4 @@
-// Regional/src/da/radar_lhn.cu — GPU Convective-Scale Radar Latent Heat Nudging (LHN) & Hydrometeor Spin-Up
+// Regional/src/da/radar_lhn.cu - GPU Convective-Scale Radar Latent Heat Nudging (LHN) & Hydrometeor Spin-Up
 // =========================================================================================================
 // Stephan et al. (2008) / ICON-D2 style radar assimilation for Nowcast-on-Call:
 //   - Where observed composite radar (CHMI MAXZ + DWD dmax + RainViewer) shows active storms (>= 20 dBZ)
