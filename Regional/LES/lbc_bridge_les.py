@@ -308,6 +308,21 @@ def build_les_lbcs_from_cznm_nc(
 
         d_hgt_p_on_c = interp2d_gpu(hgt_p)
         d_zs_c = cp.asarray(zs_c, dtype=cp.float32)
+
+        # True coastal/open ocean mask (<= 35 km from low-elevation parent sea AND child zs <= 15 m ASL)
+        # so inland rivers/reservoirs never inherit distant sea SST or cold-biased parent lake pixels!
+        dx_p_km = max(float(getattr(ds, "DX", 2000.0)) / 1000.0, 0.1)
+        if parent_is_land is not None:
+            ocean_p = (~parent_is_land) & (hgt_p <= 15.0)
+        else:
+            ocean_p = np.zeros_like(hgt_p, dtype=bool)
+        if np.any(ocean_p):
+            from scipy.ndimage import distance_transform_edt as _edt_les
+            dist_sea_p_km = (_edt_les(~ocean_p) * dx_p_km).astype(np.float32)
+            d_dist_sea_c = interp2d_gpu(dist_sea_p_km)
+            d_is_coastal_sea = (d_dist_sea_c <= 35.0) & (d_zs_c <= 15.0)
+        else:
+            d_is_coastal_sea = cp.zeros(TOTAL_2D, dtype=bool)
         d_dh = d_zs_c - d_hgt_p_on_c  # child terrain - parent terrain [m]
 
         # Parent 3D node heights [nz_p, TOTAL_2D] bottom-up for exact inversion-preserving ridge PSFC (d_dh > 0)
@@ -500,16 +515,27 @@ def build_les_lbcs_from_cznm_nc(
             d_target_p = (d_p_base_3d + d_pprime_c).astype(cp.float32)
             d_pp_c = d_pprime_c.astype(cp.float32)
 
-            # Coastal-safe wet/dry masked skin & 2m temperature (lapse-adjusted ONLY over land)
+            # Coastal-safe wet/dry masked skin & 2m temperature (lapse-adjusted over land;
+            # inland rivers/lakes use local parent mid-soil + T2m equilibrium instead of sea SST!)
             tsk_raw = np.asarray(ds.variables["TSK"][ti], dtype=np.float32)
             t2_raw = np.asarray(ds.variables["T2"][ti], dtype=np.float32)
             d_tsk_land = interp2d_masked_gpu(tsk_raw, want_land=True)
             d_tsk_water = interp2d_masked_gpu(tsk_raw, want_land=False)
             d_t2_land = interp2d_masked_gpu(t2_raw, want_land=True)
             d_t2_water = interp2d_masked_gpu(t2_raw, want_land=False)
+            d_t2_land_adj = cp.clip(d_t2_land - 0.0065 * d_dh, 210.0, 335.0)
+            if "TSLB" in ds.variables:
+                tslb_cur = np.asarray(ds.variables["TSLB"][ti], dtype=np.float32)
+                k_mid = 2 if tslb_cur.shape[0] >= 5 else min(1, tslb_cur.shape[0] - 1)
+                d_tsoil_mid = cp.clip(interp2d_masked_gpu(tslb_cur[k_mid], want_land=True) - 0.0065 * d_dh, 200.0, 335.0)
+                d_inland_lake_t = cp.clip(cp.float32(0.75) * d_tsoil_mid + cp.float32(0.25) * d_t2_land_adj, 273.5, 305.0)
+            else:
+                d_inland_lake_t = cp.clip(d_t2_land_adj, 273.5, 305.0)
             d_fr_c = cp.asarray(fr_land_c, dtype=cp.float32)
-            d_tsk_c = cp.where(d_fr_c >= 0.5, cp.clip(d_tsk_land - 0.0065 * d_dh, 210.0, 335.0), d_tsk_water).astype(cp.float32)
-            d_t2_c = cp.where(d_fr_c >= 0.5, cp.clip(d_t2_land - 0.0065 * d_dh, 210.0, 335.0), d_t2_water).astype(cp.float32)
+            d_water_eff = cp.where(d_is_coastal_sea, d_tsk_water, d_inland_lake_t)
+            d_t2_water_eff = cp.where(d_is_coastal_sea, d_t2_water, d_t2_land_adj)
+            d_tsk_c = cp.where(d_fr_c >= 0.5, cp.clip(d_tsk_land - 0.0065 * d_dh, 210.0, 335.0), d_water_eff).astype(cp.float32)
+            d_t2_c = cp.where(d_fr_c >= 0.5, d_t2_land_adj, d_t2_water_eff).astype(cp.float32)
 
             # Compact pre-packed rim+top LBCs for seq_i > 0 (~25 MB/frame vs ~600 MB/frame -> ideal for 30-min cadence!)
             if seq_i == 0:

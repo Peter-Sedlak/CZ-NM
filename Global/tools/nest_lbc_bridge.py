@@ -226,11 +226,14 @@ extern "C" __global__ void kernel_global_to_lambert_lbc(
     // lapse-adjusted land-masked skin temperature over finer Copernicus terrain on land)
     float tg_l = ts_g;
     if (fr_l < 0.5f) {
-        bool is_inland_lake = (zs_l > 10.0f) || (zs_l < -15.0f);
+        bool is_inland_lake = (zs_l > 15.0f) || (zs_l < -15.0f);
         if (is_inland_lake) {
-            // Elevated/endorheic inland lakes (Great Lakes, Alpine lakes, Caspian):
-            // prefer Global/ECMWF tsurf over ocean-model SST or cold midnight air T_sfc_l
-            tg_l = fminf(fmaxf(ts_g, 273.15f), 310.0f);
+            // Elevated/endorheic inland lakes & rivers (Czech/Alpine reservoirs, Great Lakes, Caspian):
+            // blend local land surface & air temp for smooth thermal equilibrium (never ocean SST!)
+            float ts_land_l = samp2d_masked(g_tsurf, true, ts_g);
+            float h_land_l  = samp2d_masked(g_htopo, true, h_g);
+            float ts_adj = ts_land_l + GAMMA_STD * (h_land_l - zs_l);
+            tg_l = fminf(fmaxf(0.5f * ts_adj + 0.5f * T_sfc_l, 273.5f), 305.0f);
         } else {
             float water_t = (g_sst != nullptr)
                 ? samp2d_masked(g_sst, false, -1.0f)
@@ -238,8 +241,8 @@ extern "C" __global__ void kernel_global_to_lambert_lbc(
             if (water_t > 200.0f && water_t < 320.0f) {
                 tg_l = water_t;
             } else {
-                // Pure inland lake surrounded by Global land: use Global tsurf (>= 273.15 K) instead of cold air T_sfc_l
-                tg_l = fminf(fmaxf(ts_g, 273.15f), 310.0f);
+                // Pure inland lake surrounded by Global land: smooth equilibrium instead of raw bare-land skin
+                tg_l = fminf(fmaxf(0.5f * ts_g + 0.5f * T_sfc_l, 273.5f), 305.0f);
             }
         }
     } else {

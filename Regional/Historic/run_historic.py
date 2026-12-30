@@ -3,8 +3,9 @@
 Regional/Historic/run_historic.py - CZ-NM Relocatable Global Historic Reanalysis Runner
 
 Runs any historic weather event on ANY custom Lambert domain anywhere on Earth, driven by:
-  - CERRA   : Europe 5.5 km, 3-hourly, 1984-09-01 .. 2021-06-30 (Copernicus CDS API)
+  - CERRA   : Europe 5.5 km, 3-hourly, 1984-09-01 .. present (Copernicus CDS API)
   - ERA5    : Global 0.25 deg, 1h/3h,  1940-01-01 .. present (Google Cloud ARCO-ERA5 HTTPS or CDS)
+  - FNL     : Global NCEP GDAS/FNL, 0.25 deg (2015-present, d083003) & 1.0 deg (1999-2015, d083002), zero-login UCAR GDEX
   - 20CRv3  : Global 1.0 deg, 3-hourly, 1836-01-01 .. 2015-12-31 [1806+ exp.] (NOAA PSL THREDDS NCSS)
 
 Supports:
@@ -70,7 +71,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--preset", type=str, default=None, choices=sorted(PRESETS.keys()), help="Optional famous event preset (all fields remain overridable)")
 
     # Event timing & reanalysis source
-    p.add_argument("--source", choices=["auto", "icon_eu", "cerra", "cerra_ic", "era5", "gfs", "gfs_anl", "20crv3"], default=None, help="Boundary source: auto, icon_eu (6.5km Source Coop 2026-02..2026-12 + live DWD), cerra (5.5km), cerra_ic (CERRA IC + ARCO-ERA5 LBCs), era5, gfs (0.25 deg operational forecast f000..fN, 2015-today via AWS/UCAR GDEX d084001), gfs_anl (6h GFS f000 analyses), or 20crv3")
+    p.add_argument("--source", choices=["auto", "icon_eu", "cerra", "cerra_ic", "era5", "fnl", "gfs", "gfs_anl", "20crv3"], default=None, help="Boundary source: auto, icon_eu (6.5km Source Coop 2026-02..2026-12 + live DWD), cerra (5.5km), cerra_ic (CERRA IC + ARCO-ERA5 LBCs), era5, fnl (NCEP GDAS/FNL Final Analyses: 0.25 deg 2015-present / 1.0 deg 1999-2015 via UCAR GDEX), gfs (0.25 deg operational forecast f000..fN, 2015-today via AWS/UCAR GDEX d084001), gfs_anl (6h GFS f000 analyses), or 20crv3")
     p.add_argument("--era5_backend", choices=["arco", "cds"], default="arco", help="ERA5 backend: arco (zero-login GCS HTTPS, default) or cds")
     p.add_argument("--date", type=str, default=None, help="Start UTC date YYYYMMDD (required unless --preset)")
     p.add_argument("--init", type=str, default=None, help="Start UTC hour HH (e.g. 00, 03, 06, 12, 18)")
@@ -292,6 +293,12 @@ def main() -> int:
                 start_dt, hours_int, lat_bounds=lat_bounds, lon_bounds=lon_bounds,
                 cache_dir=raw_dir, cadence_h=args.lbc_cadence_h,
                 mode=("analysis" if source == "gfs_anl" else "forecast"),
+            )
+        elif source == "fnl":
+            from Historic.fetch_gfs import fetch_fnl_frames
+            frames = fetch_fnl_frames(
+                start_dt, hours_int, lat_bounds=lat_bounds, lon_bounds=lon_bounds,
+                cache_dir=raw_dir, cadence_h=args.lbc_cadence_h,
             )
         else:
             raise ValueError(f"Unsupported historic source: {source}")

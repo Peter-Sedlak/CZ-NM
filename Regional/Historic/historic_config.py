@@ -20,9 +20,9 @@ import numpy as np
 
 REGIONAL_ROOT = Path(__file__).resolve().parent.parent
 
-# CERRA operational temporal span (Copernicus CDS reanalysis-cerra-*)
+# CERRA operational temporal span (Copernicus CDS reanalysis-cerra-*: 1984-09-01 -> present)
 CERRA_START = datetime(1984, 9, 1, 0, 0)
-CERRA_END = datetime(2021, 6, 30, 21, 0)
+CERRA_END: Optional[datetime] = None  # Open-ended (ongoing CDS updates to present)
 
 # ERA5 operational temporal span
 ERA5_START = datetime(1940, 1, 1, 0, 0)
@@ -34,6 +34,10 @@ TWENTYCR_END = datetime(2015, 12, 31, 21, 0)
 
 # NCEP GFS 0.25 deg archive (UCAR GDEX d084001: 2015-01-15 -> present + AWS S3 2021-02-26 -> today)
 GFS_GDEX_START = datetime(2015, 1, 15, 0, 0)
+
+# NCEP GDAS/FNL Global Final Analyses (UCAR GDEX: d083002 1.0° 1999-07-30+, d083003 0.25° 2015-07-08+)
+FNL_START = datetime(1999, 7, 30, 18, 0)
+FNL_0P25_START = datetime(2015, 7, 8, 0, 0)
 
 # DWD ICON-EU 6.5 km Source Cooperative regular-lat-lon archive (zero login, 00/06/12/18Z cycles)
 ICON_EU_START = datetime(2026, 2, 10, 0, 0)
@@ -197,9 +201,10 @@ def resolve_reanalysis_source(
     if req != "auto":
         if req in ("cerra", "cerra_ic"):
             chk_end = start_dt if req == "cerra_ic" else end_dt
-            if start_dt < CERRA_START or chk_end > CERRA_END:
+            if start_dt < CERRA_START or (CERRA_END is not None and chk_end > CERRA_END):
+                span = f"{CERRA_START:%Y-%m-%d}..{CERRA_END:%Y-%m-%d}" if CERRA_END else f"{CERRA_START:%Y-%m-%d}..present"
                 raise ValueError(
-                    f"CERRA covers {CERRA_START:%Y-%m-%d}..{CERRA_END:%Y-%m-%d}, "
+                    f"CERRA covers {span}, "
                     f"requested {start_dt:%Y-%m-%d %H}Z..{end_dt:%Y-%m-%d %H}Z. Use --source era5 or --source 20crv3."
                 )
             if not is_inside_cerra_footprint(lat_bounds[0], lat_bounds[1], lon_bounds[0], lon_bounds[1]):
@@ -221,7 +226,13 @@ def resolve_reanalysis_source(
             if start_dt < GFS_GDEX_START:
                 raise ValueError(
                     f"NCEP GFS 0.25 deg archive (UCAR GDEX d084001) begins {GFS_GDEX_START:%Y-%m-%d}. "
-                    "For earlier events, use --source era5, cerra, or 20crv3."
+                    "For earlier events, use --source fnl (1999+), era5, cerra, or 20crv3."
+                )
+        elif req == "fnl":
+            if start_dt < FNL_START:
+                raise ValueError(
+                    f"NCEP GDAS/FNL archive begins {FNL_START:%Y-%m-%d} (1.0° 1999-2015, 0.25° 2015-present). "
+                    "For earlier events, use --source era5 (1940+), cerra (1984+ Europe), or 20crv3 (1806-2015)."
                 )
         elif req == "icon_eu":
             if not is_inside_icon_eu_footprint(lat_bounds[0], lat_bounds[1], lon_bounds[0], lon_bounds[1]):
@@ -239,7 +250,7 @@ def resolve_reanalysis_source(
                     f"Source Cooperative ICON-EU regular-lat-lon archives 00/06/12/18Z cycles (requested {start_dt:%Y-%m-%d %H}Z)."
                 )
         else:
-            raise ValueError(f"Unknown historic source '{requested}'. Choose auto, icon_eu, cerra, cerra_ic, era5, gfs, gfs_anl, or 20crv3.")
+            raise ValueError(f"Unknown historic source '{requested}'. Choose auto, icon_eu, cerra, cerra_ic, era5, fnl, gfs, gfs_anl, or 20crv3.")
         return req
 
     # Auto-selection priority:
@@ -248,10 +259,10 @@ def resolve_reanalysis_source(
         if start_dt < TWENTYCR_EXP_START:
             raise ValueError(f"Date {start_dt:%Y-%m-%d} predates NOAA 20CRv3 (1806/1836).")
         return "20crv3"
-    # 2. 1984-09-01 .. 2021-06-30 inside Europe -> CERRA 5.5 km
+    # 2. 1984-09-01 .. present inside Europe -> CERRA 5.5 km
     if (
         start_dt >= CERRA_START
-        and end_dt <= CERRA_END
+        and (CERRA_END is None or end_dt <= CERRA_END)
         and is_inside_cerra_footprint(lat_bounds[0], lat_bounds[1], lon_bounds[0], lon_bounds[1])
     ):
         return "cerra"

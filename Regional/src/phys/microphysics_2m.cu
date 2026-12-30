@@ -64,7 +64,7 @@ constexpr float DM_G_MIN = 150.0e-6f, DM_G_MAX = 4.5e-3f;
 constexpr float M_G_MIN  = C_GRAUP * DM_G_MIN * DM_G_MIN * DM_G_MIN;
 constexpr float M_G_MAX  = C_GRAUP * DM_G_MAX * DM_G_MAX * DM_G_MAX;
 
-constexpr float DM_H_MIN = 1.0e-3f,   DM_H_MAX = 20.0e-3f;
+constexpr float DM_H_MIN = 1.0e-3f,   DM_H_MAX = 30.0e-3f;
 constexpr float M_H_MIN  = C_HAIL * DM_H_MIN * DM_H_MIN * DM_H_MIN;
 constexpr float M_H_MAX  = C_HAIL * DM_H_MAX * DM_H_MAX * DM_H_MAX;
 
@@ -102,7 +102,7 @@ constexpr float M_R_SHED_MAX = C_RAIN * 2.2e-3f  * 2.2e-3f  * 2.2e-3f;      // 2
 constexpr float M_I_NUC      = C_ICE  * 20.0e-6f * 20.0e-6f * 20.0e-6f;     // 20 um newly nucleated ice crystal
 constexpr float M_I_SPLINT   = C_ICE  * 15.0e-6f * 15.0e-6f * 15.0e-6f;     // 15 um Hallett-Mossop ice splinter
 constexpr float M_S_EMBRYO   = C_SNOW * 160.0e-6f* 160.0e-6f* 160.0e-6f;    // 160 um snow aggregate embryo
-constexpr float M_H_EMBRYO   = C_HAIL * 2.0e-3f  * 2.0e-3f  * 2.0e-3f;      // 2.0 mm hailstone embryo
+constexpr float M_H_EMBRYO   = C_HAIL * 3.0e-3f  * 3.0e-3f  * 3.0e-3f;      // 3.0 mm hailstone embryo
 
 // ==============================================================================
 // DEVICE HELPERS: THERMODYNAMICS, PSD BOUNDS, VELOCITIES & 2M REFLECTIVITY
@@ -239,19 +239,28 @@ __device__ inline float calc_2m_dbz(
         float ns_eff = fmaxf(ns, ns_min);
         z_tot += Z_PRE_2M * diel_melt * G6_S * ((rho * qs * qs) / ns_eff);
     }
-    // 4. Graupel (enforce N0g_min = 1.33e6 m^-4 floor, exact mu=1 equivalent of Thompson/Morrison mu=0 N0g=4e6)
+    // 4. Graupel: Thompson (2008) mass-adaptive N0g_min floor (1.33e6 m^-4 in light stratiform
+    //    graupel to block size-sorting spikes, smoothly relaxing to 3e4 m^-4 in heavy convective
+    //    rimed graupel cores so 3-5 g/kg convective graupel yields true 52-58 dBZ instead of ~44 dBZ)
     if (qg > Q_MIN_2M && ng > 0.0f) {
-        float ng_min = (39131.19f / fmaxf(rho, 0.1f)) * powf((rho * qg) / (6.0f * C_GRAUP), 0.25f);
+        float rho_qg = rho * qg;
+        float r_g = rho_qg / 3.5e-4f;
+        float n0g_min = fmaxf(1.33e6f / (1.0f + r_g * sqrtf(r_g)), 3.0e4f);
+        float ng_min = (powf(n0g_min, 0.75f) / fmaxf(rho, 0.1f)) * powf(rho_qg / (6.0f * C_GRAUP), 0.25f);
         float ng_eff = fmaxf(ng, ng_min);
         z_tot += Z_PRE_2M * diel_melt * G6_G * ((rho * qg * qg) / ng_eff);
     }
-    // 5. Hail with S/C-band Mie backscatter rolloff above ~12 mm diameter
+    // 5. Hail: enforce physical N0h_min = 1e4 m^-4 floor (blocks low-mass size-sorting dBZ spikes),
+    //    S/C-band Mie backscatter rolloff above ~9.5 mm, and capped wet-hail dielectric (0.28)
     if (qh > Q_MIN_2M && nh > 0.0f) {
-        float dm_h = calc_2m_dm(qh, nh, C_HAIL, DM_H_MIN, DM_H_MAX);
-        float dm_ratio = dm_h / 0.012f;
-        float mie_h = 1.0f / (1.0f + dm_ratio * dm_ratio * dm_ratio);
-        float diel_h = fmaxf(diel_melt, 0.224f);
-        z_tot += Z_PRE_2M * diel_h * G6_H * mie_h * ((rho * qh * qh) / nh);
+        float rho_qh = rho * qh;
+        float nh_min = (1000.0f / fmaxf(rho, 0.1f)) * powf(rho_qh / (6.0f * C_HAIL), 0.25f);
+        float nh_eff = fmaxf(nh, nh_min);
+        float dm_h = calc_2m_dm(qh, nh_eff, C_HAIL, DM_H_MIN, DM_H_MAX);
+        float dm_ratio = dm_h / 0.0095f;
+        float mie_h = 1.0f / (1.0f + dm_ratio * dm_ratio * dm_ratio * sqrtf(dm_ratio));
+        float diel_h = DIEL_ICE_2M + (0.28f - DIEL_ICE_2M) * f_wet;
+        z_tot += Z_PRE_2M * diel_h * G6_H * mie_h * ((rho * qh * qh) / nh_eff);
     }
 
     return 10.0f * log10f(fmaxf(z_tot, 1.0e-3f));
@@ -665,17 +674,20 @@ __global__ void kernel_microphysics_2m_sources(
                     float dn_rfz = fminf(fmaxf(dn_rfz_raw, dq_rfz / M_R_MAX), fminf(nr_val, dq_rfz / M_R_MIN));
                     qr_val -= dq_rfz;
                     nr_val  = fmaxf(nr_val - dn_rfz, 0.0f);
-                    // Smooth scale-aware LES grey-zone blend across DX in [200 m .. 1000 m]:
-                    // 0.0 for mesoscale (>= 1 km), 1.0 for true resolved LES (<= 200 m).
+                    // Smooth scale-aware thresholds: keep proven 2 km thresholds unchanged (f_meso = 0 for dx <= 2 km),
+                    // and smoothly relax only for coarser 3+ km grids where grid-averaged W is weaker
 #if defined(CZNM_DX_M)
-                    const float f_les_trig = fminf(fmaxf((1000.0f - (float)CZNM_DX_M) / 800.0f, 0.0f), 1.0f);
+                    const float f_les_trig  = fminf(fmaxf((1000.0f - (float)CZNM_DX_M) / 800.0f, 0.0f), 1.0f);
+                    const float f_meso_trig = fminf(fmaxf(((float)CZNM_DX_M - 2000.0f) / 1000.0f, 0.0f), 1.0f);
 #else
-                    const float f_les_trig = 0.0f;
+                    const float f_les_trig  = 0.0f;
+                    const float f_meso_trig = 1.0f;
 #endif
-                    const float W_HAIL_TRIG = 12.0f + 4.0f * f_les_trig;
-                    if (w_val > W_HAIL_TRIG && (dm_r > 1.6e-3f || qr_old > 2.0e-3f)) {
+                    const float W_HAIL_TRIG  = 12.0f + 4.0f * f_les_trig - 6.0f * f_meso_trig;
+                    const float QR_HAIL_TRIG = 2.0e-3f - 0.8e-3f * f_meso_trig;
+                    if (w_val > W_HAIL_TRIG && (dm_r > 1.6e-3f || qr_old > QR_HAIL_TRIG)) {
                         qh_val += dq_rfz;
-                        nh_val += fminf(dn_rfz, dq_rfz / M_H_MIN);
+                        nh_val += fminf(dn_rfz, dq_rfz / M_H_EMBRYO);
                     } else {
                         qg_val += dq_rfz;
                         ng_val += dn_rfz;
@@ -798,23 +810,28 @@ __global__ void kernel_microphysics_2m_sources(
                     }
                 }
 
-                // Graupel -> Hail only under strong convective updraft & abundant supercooled LWC
+                // Graupel -> Hail under strong convective updraft & supercooled LWC
+                // Keeps proven <= 2 km thresholds unchanged (f_meso = 0), relaxing only for 3+ km grids
                 clamp_2m_species(qg_val, ng_val, M_G_MIN, M_G_MAX);
-                if (qg_val > Q_MIN_2M && ng_val > 0.0f) {
+                if (qg_val > 2.0e-4f && ng_val > 0.0f) {
                     dm_g = calc_2m_dm(qg_val, ng_val, C_GRAUP, DM_G_MIN, DM_G_MAX);
-                    // Smooth scale-aware LES grey-zone blend across DX in [200 m .. 1000 m]
 #if defined(CZNM_DX_M)
-                    const float f_les_g2h = fminf(fmaxf((1000.0f - (float)CZNM_DX_M) / 800.0f, 0.0f), 1.0f);
+                    const float f_les_g2h  = fminf(fmaxf((1000.0f - (float)CZNM_DX_M) / 800.0f, 0.0f), 1.0f);
+                    const float f_meso_g2h = fminf(fmaxf(((float)CZNM_DX_M - 2000.0f) / 1000.0f, 0.0f), 1.0f);
 #else
-                    const float f_les_g2h = 0.0f;
+                    const float f_les_g2h  = 0.0f;
+                    const float f_meso_g2h = 1.0f;
 #endif
-                    const float W_G2H_HI   = 14.5f   + (16.0f   - 14.5f)   * f_les_g2h;
-                    const float W_G2H_LO   = 10.0f   + (11.0f   - 10.0f)   * f_les_g2h;
-                    const float LWC_G2H_HI = 2.8e-3f + (2.2e-3f - 2.8e-3f) * f_les_g2h;
-                    const float LWC_G2H_LO = 2.0e-3f + (1.6e-3f - 2.0e-3f) * f_les_g2h;
-                    const float K_G2H      = 0.24f   + (0.35f   - 0.24f)   * f_les_g2h;
-                    if ((w_val > W_G2H_HI && (qc_val + qr_val) > LWC_G2H_HI) || (dm_g > 4.2e-3f && w_val > W_G2H_LO && (qc_val + qr_val) > LWC_G2H_LO)) {
-                        float p_g2h = K_G2H * (qc_val + qr_val + 0.2e-3f) * qg_val;
+                    const float W_G2H_HI   = 14.5f   + 1.5f * f_les_g2h    - 7.0f * f_meso_g2h;
+                    const float W_G2H_LO   = 10.0f   + 1.0f * f_les_g2h    - 5.0f * f_meso_g2h;
+                    const float LWC_G2H_HI = 2.8e-3f - 0.6e-3f * f_les_g2h - 1.6e-3f * f_meso_g2h;
+                    const float LWC_G2H_LO = 2.0e-3f - 0.4e-3f * f_les_g2h - 1.2e-3f * f_meso_g2h;
+                    const float DM_G_TRIG  = 4.0e-3f - 1.0e-3f * f_meso_g2h;
+                    const float K_G2H      = 0.24f   + 0.11f * f_les_g2h   + 0.16f * f_meso_g2h;
+                    float lwc_sup = qc_val + qr_val;
+                    if ((w_val > W_G2H_HI && lwc_sup > LWC_G2H_HI)
+                        || (qg_val > 5.0e-4f && dm_g > DM_G_TRIG && w_val > W_G2H_LO && lwc_sup > LWC_G2H_LO)) {
+                        float p_g2h = K_G2H * (lwc_sup + 0.2e-3f) * qg_val;
                         float dq_g2h = fminf(fmaxf(p_g2h * dt_eff, 0.0f), qg_val);
                         if (dq_g2h > 0.0f) {
                             float dn_g2h = ng_val * (dq_g2h / qg_val);
@@ -1171,7 +1188,8 @@ __global__ void kernel_microphysics_2m_sources(
                 float heat_c = ka * t_diff;
                 float heat_v_signed = LV * dv * rho * (qv_val - qsat0);
                 float heat_tot = fmaxf(heat_c + heat_v_signed, 0.0f);
-                float p_hmlt_diff = 1.8f * melt_base * heat_tot * (rho * nh_val) * dm_h * M1_FAC_H * fv_h;
+                // Dense wet hailstones have moderate oblate capacitance ~1.40 (between sphere 1.0 and aggregate 1.8)
+                float p_hmlt_diff = 1.40f * melt_base * heat_tot * (rho * nh_val) * dm_h * M1_FAC_H * fv_h;
                 float dq_c_acc = 0.0f, dq_r_acc = 0.0f;
                 if (qc_val > Q_MIN_2M) {
                     float p_hac_m = (0.25f * PI) * 0.80f * (rho * nh_val) * (M2_FAC_H * dm_h * dm_h) * vmh * qc_val;
@@ -1599,10 +1617,17 @@ __global__ void kernel_microphysics_2m_sedimentation(
     for (int k = 0; k < NZ; ++k) {
         int idx = k * TOTAL_2D + col_2d;
         float qhk = ld_hydro(qh, idx), nhk = ld_hydro(nh, idx);
-        if (hail_max2d != nullptr && qhk > 1.0e-5f && nhk > 0.0f) {
-            float dm_hk = calc_2m_dm(qhk, nhk, C_HAIL, DM_H_MIN, DM_H_MAX);
-            float w_q = fminf(qhk / 6.0e-5f, 1.0f);
-            d_col = fmaxf(d_col, fminf(3.4f * dm_hk * w_q, 0.14f));
+        float qgk = ld_hydro(qg, idx), ngk = ld_hydro(ng, idx);
+        if (hail_max2d != nullptr) {
+            if (qhk > 1.0e-5f && nhk > 0.0f) {
+                float dm_hk = calc_2m_dm(qhk, nhk, C_HAIL, DM_H_MIN, DM_H_MAX);
+                float w_q = fminf(qhk / 6.0e-5f, 1.0f);
+                d_col = fmaxf(d_col, fminf(3.4f * dm_hk * w_q, 0.14f));
+            }
+            if (qgk > 1.5e-3f && ngk > 0.0f) {
+                float dm_gk = calc_2m_dm(qgk, ngk, C_GRAUP, DM_G_MIN, DM_G_MAX);
+                d_col = fmaxf(d_col, fminf(2.2f * dm_gk, 0.015f));
+            }
         }
         if (dbz_out != nullptr) {
             float dbz_k = calc_2m_dbz(
@@ -1610,7 +1635,7 @@ __global__ void kernel_microphysics_2m_sedimentation(
                 ld_hydro(qr, idx), ld_hydro(nr, idx),
                 ld_hydro(qi, idx), ld_hydro(ni, idx),
                 ld_hydro(qs, idx), ld_hydro(ns, idx),
-                ld_hydro(qg, idx), ld_hydro(ng, idx),
+                qgk, ngk,
                 qhk, nhk, rho_col[k], t_col[k]
             );
             dbz_out[idx] = dbz_k;

@@ -2,7 +2,7 @@
 Regional/Historic/lbc_bridge_historic.py - Unified GPU Reanalysis -> CZ-NM Lambert LBC/IC Bridge
 
 Converts standardized ReanalysisFrame lists from ANY historic reanalysis source:
-  - CERRA   (5.5 km native Lambert Europe, 1984-2021)
+  - CERRA   (5.5 km native Lambert Europe, 1984-present)
   - ERA5    (0.25 deg global lat/lon, 1940-present)
   - 20CRv3  (1.0 deg global lat/lon, 1836-2015)
 
@@ -408,6 +408,25 @@ def build_historic_lbcs(
         grid_state["water_pure"] = lsm_s_cur < 0.05
         grid_state["land_pure"] = lsm_s_cur >= 0.50
 
+        # True coastal/open ocean mask (<= 15 m ASL) & physical distance in km so sea SST never
+        # extrapolates hundreds of km inland onto elevated lakes/rivers (e.g. Baltic SST -> Czech reservoirs).
+        ocean_src = (lsm_s_cur < 0.05) & (np.asarray(fr["zs_src"], dtype=np.float32) <= 15.0)
+        grid_state["ocean_src"] = ocean_src
+        if np.any(ocean_src):
+            if "lat_2d" in fr:
+                lat_tmp = np.asarray(fr["lat_2d"], dtype=np.float64)
+                dlat_s = float(np.median(np.abs(np.diff(lat_tmp, axis=0)))) if lat_tmp.shape[0] > 1 else 0.05
+            else:
+                lat_tmp = np.asarray(fr["lat_1d"], dtype=np.float64)
+                dlat_s = float(np.median(np.abs(np.diff(lat_tmp)))) if lat_tmp.size > 1 else 0.25
+            dx_src_km = max(dlat_s * 111.1, 1.0)
+            dist_sea_s = (distance_transform_edt(~ocean_src) * dx_src_km).astype(np.float32)
+            dist_sea_flat = dist_sea_s.ravel()
+            dist_sea_c = (w00 * dist_sea_flat[i00] + w10 * dist_sea_flat[i10] + w01 * dist_sea_flat[i01] + w11 * dist_sea_flat[i11]).astype(np.float32)
+            grid_state["is_coastal_sea"] = (dist_sea_c <= 35.0) & (zs_c <= 15.0)
+        else:
+            grid_state["is_coastal_sea"] = np.zeros(TOTAL_2D, dtype=bool)
+
     def _gather_2d_np(arr2d_s: np.ndarray) -> np.ndarray:
         flat = np.ascontiguousarray(arr2d_s, dtype=np.float32).ravel()
         return (
@@ -460,19 +479,34 @@ def build_historic_lbcs(
         skt_s = fr["skt"]
         t2m_s = fr["t2m"]
         sst_s = fr.get("sst")
-        if sst_s is not None and np.any(np.isfinite(sst_s)):
+        ocean_src = grid_state["ocean_src"]
+        is_coastal_sea = grid_state["is_coastal_sea"]
+        if sst_s is not None and np.any(np.isfinite(sst_s) & ocean_src):
+            water_t_src = _fill_edt(sst_s, ocean_src & np.isfinite(sst_s) & (sst_s > 260.0), fallback_val=285.0)
+        elif sst_s is not None and np.any(np.isfinite(sst_s)):
             water_t_src = _fill_edt(sst_s, np.isfinite(sst_s) & (sst_s > 260.0), fallback_val=285.0)
         else:
             water_t_src = _fill_edt(skt_s, water_pure & np.isfinite(skt_s) & (skt_s > 260.0), fallback_val=285.0)
         land_t_src = _fill_edt(skt_s, land_pure & np.isfinite(skt_s) & (skt_s > 180.0), fallback_val=280.0)
 
-        tg_water = _gather_2d_np(water_t_src)
+        t2m_c = (_gather_2d_np(t2m_s) - 0.0065 * (zs_c - zs_src_on_c)).astype(np.float32)
+        t2m_c = np.clip(t2m_c, 185.0, 340.0)
+
+        # Physical inland lake/river water equilibrium temperature (local ~18 cm mid-soil blended with T2m)
+        # prevents distant Baltic/North/Adriatic SST from cooling inland reservoirs & rivers!
+        tg_inland_lake = np.clip(t2m_c, 273.5, 305.0)
+        if fr.get("soil_t") is not None and len(fr["soil_t"]) >= 1:
+            depths_tmp = np.asarray(fr.get("soil_depths_m", [0.05, 0.20]), dtype=np.float32)
+            k_mid = int(np.argmin(np.abs(depths_tmp - 0.18))) if len(depths_tmp) == len(fr["soil_t"]) else min(1, len(fr["soil_t"]) - 1)
+            st_mid_s = fr["soil_t"][k_mid]
+            st_mid_clean = _fill_edt(st_mid_s, land_pure & np.isfinite(st_mid_s) & (st_mid_s > 180.0), fallback_val=283.0)
+            st_mid_c = np.clip(_gather_2d_np(st_mid_clean) - 0.0065 * (zs_c - zs_src_on_c), 200.0, 335.0)
+            tg_inland_lake = np.clip(0.75 * st_mid_c + 0.25 * t2m_c, 273.5, 305.0).astype(np.float32)
+
+        tg_water = np.where(is_coastal_sea, _gather_2d_np(water_t_src), tg_inland_lake)
         tg_land = _gather_2d_np(land_t_src) - 0.0065 * (zs_c - zs_src_on_c)
         tg_c = np.where(fr_land_c >= 0.5, tg_land, tg_water).astype(np.float32)
         tg_c = np.clip(tg_c, 190.0, 340.0)
-
-        t2m_c = (_gather_2d_np(t2m_s) - 0.0065 * (zs_c - zs_src_on_c)).astype(np.float32)
-        t2m_c = np.clip(t2m_c, 185.0, 340.0)
 
         # 2. Hypsometric terrain surface pressure adjustment (source orography -> Copernicus 90m terrain)
         d_ps_src = cp.asarray(_gather_2d_np(fr["ps"]), dtype=cp.float32)
@@ -580,6 +614,31 @@ def build_historic_lbcs(
                         w = (z6 - depths_s[lo]) / max(depths_s[hi] - depths_s[lo], 1e-5)
                         soil_m_6[k6] = (1.0 - w) * sm_c_in[lo] + w * sm_c_in[hi]
                 payload["soil_m"] = soil_m_6.ravel()
+
+                # Texture-consistent Soil Moisture Index (SMI) from source LSM native hydraulics:
+                # Prevents GFS/20CRv3/CERRA volumetric soil_m (wp~0.095-0.15) from falling below
+                # SoilGrids 250m wilting point (wp~0.19-0.21) and artificially wilting summer vegetation!
+                src_tag = str(fr.get("source", "")).strip().lower()
+                _src_hyd = {
+                    "gfs":     (0.095, 0.305, 0.450),  # GFS Noah-MP STATSGO Europe loam
+                    "gfs_anl": (0.095, 0.305, 0.450),  # GFS f000 analysis (Noah-MP)
+                    "fnl":     (0.095, 0.305, 0.450),  # NCEP GDAS/FNL Final Analysis (Noah/Noah-MP)
+                    "20crv3":  (0.100, 0.310, 0.450),  # NOAA 20CRv3 Noah
+                    "cerra":   (0.170, 0.335, 0.460),  # CERRA SURFEX/ISBA Europe loam (matches SoilGrids scale)
+                    "era5":    (0.171, 0.323, 0.439),  # ECMWF HTESSEL medium loam (IFS Table 8.8)
+                }
+                wp_s, fc_s, sat_s = _src_hyd.get(src_tag, (0.120, 0.310, 0.445))
+                ad_s = max(0.35 * wp_s, 0.015)
+                s_lo = -(wp_s - soil_m_6) / max(wp_s - ad_s, 1.0e-3)
+                s_mid = (soil_m_6 - wp_s) / max(fc_s - wp_s, 1.0e-3)
+                s_hi = 1.0 + (soil_m_6 - fc_s) / max(sat_s - fc_s, 1.0e-3)
+                soil_smi_6 = np.clip(
+                    np.where(soil_m_6 < wp_s, s_lo, np.where(soil_m_6 <= fc_s, s_mid, s_hi)),
+                    -1.0,
+                    2.0,
+                ).astype(np.float32)
+                payload["soil_smi"] = soil_smi_6.ravel()
+                payload["soil_source"] = np.array(src_tag or "historic")
 
             # Optional ERA5 t=0 cloud liquid/ice warm-start
             if fr.get("qc") is not None and fr.get("qi") is not None:

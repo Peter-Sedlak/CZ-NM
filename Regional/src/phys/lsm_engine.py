@@ -95,6 +95,8 @@ class LSMEngine:
         # Coupled atmospheric precipitation forcing rates & step trackers [kg/(m^2*s)]
         self.d_precip_liq_rate   = cp.zeros(TOTAL_2D, dtype=cp.float32)
         self.d_precip_solid_rate = cp.zeros(TOTAL_2D, dtype=cp.float32)
+        self.d_precip_hail_rate  = cp.zeros(TOTAL_2D, dtype=cp.float32)
+        self.d_hail_we           = cp.zeros(TOTAL_2D, dtype=cp.float32) # Prognostic warm-ground unmelted hail SWE [kg/m^2]
         self._prev_rain_mm       = cp.zeros(TOTAL_2D, dtype=cp.float32)
         self._prev_solid_mm      = cp.zeros(TOTAL_2D, dtype=cp.float32)
         self._prev_conv_sol_mm   = cp.zeros(TOTAL_2D, dtype=cp.float32)
@@ -249,6 +251,8 @@ class LSMEngine:
         # Reset cumulative precipitation trackers cleanly on init
         self.d_precip_liq_rate.fill(0.0)
         self.d_precip_solid_rate.fill(0.0)
+        self.d_precip_hail_rate.fill(0.0)
+        self.d_hail_we.fill(0.0)
         self._prev_rain_mm.fill(0.0)
         self._prev_solid_mm.fill(0.0)
         self._prev_conv_sol_mm.fill(0.0)
@@ -363,6 +367,40 @@ class LSMEngine:
                 t_land_k = cp.float32(w_sfc) * self.d_tsk + cp.float32(1.0 - w_sfc) * t_clim_k
                 k_offset = k * TOTAL_2D
                 self.d_soil_t[k_offset : k_offset + TOTAL_2D] = cp.where(d_is_land, t_land_k, self.d_tsk)
+
+        # 4b. Runtime Inland Lake / River Water-Temperature Guard (protects ALL runs & cached LBCs):
+        # Any elevated inland water cell (fr_land < 0.5, zs > 15 m ASL) whose initial T_skin deviates by > 3.5 K
+        # from local multi-day soil+air equilibrium (e.g., Baltic/Adriatic SST extrapolated inland in legacy LBCs)
+        # is reset to realistic local inland water equilibrium (0.75 * soil_t[2] + 0.25 * T2m, clipped [273.5, 305 K]).
+        if zs is not None:
+            if zs_cpu is None:
+                zs_cpu = d_zs.get()
+            fl_cpu = d_fr_land.get()
+            inland_w_mask = (fl_cpu < 0.5) & (zs_cpu > 15.0)
+            land_m_2d = (fl_cpu >= 0.5).reshape(self.ny_stride, self.nx_stride)
+            if np.any(inland_w_mask) and np.any(land_m_2d):
+                from scipy.ndimage import distance_transform_edt as _edt_lsm
+                nn_l = _edt_lsm(~land_m_2d, return_distances=False, return_indices=True)
+                st2_2d = self.d_soil_t[2 * TOTAL_2D : 3 * TOTAL_2D].get().reshape(self.ny_stride, self.nx_stride)
+                st2_near = st2_2d[nn_l[0], nn_l[1]].ravel()
+                if t2m_init is not None:
+                    t2_2d = np.asarray(t2m_init, dtype=np.float32).reshape(self.ny_stride, self.nx_stride)
+                    t2_near = t2_2d[nn_l[0], nn_l[1]].ravel()
+                    t_lake_eq = np.clip(0.75 * st2_near + 0.25 * t2_near, 273.5, 305.0).astype(np.float32)
+                else:
+                    t_lake_eq = np.clip(st2_near, 273.5, 305.0).astype(np.float32)
+                tsk_cpu = self.d_tsk.get()
+                bad_inland = inland_w_mask & (np.abs(tsk_cpu - t_lake_eq) > 3.5)
+                n_bad_w = int(np.sum(bad_inland))
+                if n_bad_w > 0:
+                    old_med = float(np.median(tsk_cpu[bad_inland])) - 273.15
+                    new_med = float(np.median(t_lake_eq[bad_inland])) - 273.15
+                    tsk_cpu[bad_inland] = t_lake_eq[bad_inland]
+                    self.d_tsk[:] = cp.asarray(tsk_cpu, dtype=cp.float32)
+                    print(
+                        f" -> [LSM Inland Water] Corrected {n_bad_w:,} inland lake/river cells (zs>15m) "
+                        f"from sea-extrapolated TSK {old_med:.2f} C -> local equilibrium {new_med:.2f} C."
+                    )
 
         # 5. Smooth Continuous 2D Soil Hydraulics + 6-Layer Soil Moisture & Clapeyron-Richards Partitioning
         usda_thsat  = np.array([0.43, 0.395, 0.410, 0.435, 0.485, 0.451, 0.420, 0.477, 0.476, 0.426, 0.492, 0.482, 0.860], dtype=np.float32)
@@ -587,11 +625,42 @@ class LSMEngine:
             )
 
             # Texture-consistent soil moisture initialization (SMI transfer onto target SoilGrids hydraulics):
-            # 1) Prefer native ICON-EU TERRA SMI ('soil_smi') saved by lbc_pipeline.py
-            # 2) For legacy lbc_t000.npz without 'soil_smi', convert raw soil_m via ICON's own hydraulics -> SMI -> SoilGrids
+            # 1) External historic reanalyses/NWP ('soil_source' or historic path tag): map raw soil_m via
+            #    source LSM native hydraulics -> SMI -> SoilGrids (takes precedence over cached historic soil_smi
+            #    so updated calibration applies automatically; leaves SoilGrids-to-SoilGrids EU/LES nests untouched!)
+            # 2) Native ICON-EU TERRA SMI ('soil_smi') saved by lbc_pipeline.py
+            # 3) Legacy ICON-EU lbc_t000.npz without 'soil_smi': convert via ICON's own hydraulics -> SMI -> SoilGrids
             soil_m_use = d["soil_m"] if "soil_m" in d else None
             if soil_hyd is not None:
-                if "soil_smi" in d:
+                _ext_hyd = {
+                    "gfs":     (0.095, 0.305, 0.450),  # GFS Noah-MP STATSGO Europe loam
+                    "gfs_anl": (0.095, 0.305, 0.450),  # GFS f000 analysis (Noah-MP)
+                    "fnl":     (0.095, 0.305, 0.450),  # NCEP GDAS/FNL Final Analysis (Noah/Noah-MP)
+                    "20crv3":  (0.100, 0.310, 0.450),  # NOAA 20CRv3 Noah
+                    "cerra":   (0.170, 0.335, 0.460),  # CERRA SURFEX/ISBA Europe loam
+                    "era5":    (0.171, 0.323, 0.439),  # ECMWF HTESSEL medium loam (IFS Table 8.8)
+                }
+                src_hint = str(d["soil_source"]).strip().lower() if "soil_source" in d else ""
+                if not src_hint and ("soil_smi" not in d) and isinstance(lbc_source, (str, os.PathLike)):
+                    p_low = str(lbc_source).replace("\\", "/").lower()
+                    # Never remap SoilGrids-to-SoilGrids CZ-NM child nests (LES/inner nests whose parent NC filename contains _cerra_/_gfs_)
+                    if ("/les/" not in p_low) and ("/cznm_" not in p_low):
+                        for tag in ("gfs_anl", "gfs", "fnl", "20crv3", "cerra", "era5"):
+                            if f"_{tag}_" in p_low or f"/{tag}/" in p_low:
+                                src_hint = tag
+                                break
+
+                if st_sg and soil_m_use is not None and src_hint in _ext_hyd:
+                    wp_s, fc_s, sat_s = _ext_hyd[src_hint]
+                    ad_s = max(0.35 * wp_s, 0.015)
+                    sm_i = np.asarray(soil_m_use, dtype=np.float32).reshape(self.nsoil, -1)
+                    s_lo = -(wp_s - sm_i) / max(wp_s - ad_s, 1.0e-3)
+                    s_mid = (sm_i - wp_s) / max(fc_s - wp_s, 1.0e-3)
+                    s_hi = 1.0 + (sm_i - fc_s) / max(sat_s - fc_s, 1.0e-3)
+                    smi_est = np.clip(np.where(sm_i < wp_s, s_lo, np.where(sm_i <= fc_s, s_mid, s_hi)), -1.0, 2.0)
+                    soil_m_use = _smi_to_vol(smi_est, soil_hyd["th_wilt"], soil_hyd["th_fc"], soil_hyd["th_sat"])
+                    print(f" -> [LSM SMI] Remapped {src_hint.upper()} volumetric soil_m -> SoilGrids hydraulics (wp={wp_s:.3f}, fc={fc_s:.3f}).")
+                elif "soil_smi" in d:
                     soil_m_use = _smi_to_vol(d["soil_smi"], soil_hyd["th_wilt"], soil_hyd["th_fc"], soil_hyd["th_sat"])
                 elif st_sg and soil_m_use is not None and "soil_thwilt" in d and "soil_thfc" in d and "soil_thsat" in d:
                     wp_i  = np.asarray(d["soil_thwilt"], dtype=np.float32).reshape(1, -1)
@@ -816,13 +885,15 @@ class LSMEngine:
         else:
             self.d_precip_liq_rate.fill(0.0)
 
-        # True snowfall goes to snowpack forcing; convective hail/graupel on warm summer ground
-        # (top soil > +3 C) melts into cold infiltration water instead of building fluffy 100 kg/m^3 snowpack!
+        # Separate synoptic snow (d_precip_solid_rate) from convective hail+graupel (d_precip_hail_rate):
+        # lsm_surface.cu merges hail/graupel into snowpack on cold ground and melts it via a physical
+        # prognostic surface hail reservoir (d_hail_we) with finite heat-transfer rate on warm ground!
         if d_snow_acc is not None:
             snow_rate = cp.maximum(d_snow_acc - self._prev_solid_mm, 0.0) * inv_dt
             self._prev_solid_mm[:] = d_snow_acc
+            self.d_precip_solid_rate[:] = snow_rate
         else:
-            snow_rate = cp.zeros(TOTAL_2D, dtype=cp.float32)
+            self.d_precip_solid_rate.fill(0.0)
 
         if d_graup_acc is not None or d_hail_acc is not None:
             tot_conv_sol = cp.zeros(TOTAL_2D, dtype=cp.float32)
@@ -832,11 +903,9 @@ class LSMEngine:
                 tot_conv_sol += d_hail_acc
             conv_sol_rate = cp.maximum(tot_conv_sol - self._prev_conv_sol_mm, 0.0) * inv_dt
             self._prev_conv_sol_mm[:] = tot_conv_sol
-            # Route all solid precipitation (snow + graupel + hail) into d_precip_solid_rate so
-            # lsm_surface.cu applies L_f melt cooling on warm ground before routing meltwater to infiltration!
-            self.d_precip_solid_rate[:] = snow_rate + conv_sol_rate
+            self.d_precip_hail_rate[:] = conv_sol_rate
         else:
-            self.d_precip_solid_rate[:] = snow_rate
+            self.d_precip_hail_rate.fill(0.0)
 
         z0_eff = d_z0 if d_z0 is not None else self.d_z0
 
@@ -892,6 +961,8 @@ class LSMEngine:
                 self.d_f_woody, self.d_snow_t, self.d_snow_liq,
                 self.d_snoalb,
                 self.d_t_deep if self.d_t_deep is not None else np.uintp(0),
+                self.d_precip_hail_rate,
+                self.d_hail_we,
             )
         )
 

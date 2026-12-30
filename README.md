@@ -25,7 +25,7 @@ All static datasets download and cache automatically into your configured `stati
 
 - **Regional / LES:** Copernicus DEM (`GLO-30` for `<= 1 km`, `GLO-90` above), CORINE 2018 (100 m) + ESA WorldCover 2021 (10 m), ISRIC SoilGrids v2.0 (250 m continuous hydraulic parameters), and NCAR WPS MODIS 12-month snow-free albedo, 12-month green fraction, 12-month LAI, maximum snow albedo (`SNOALB`), and annual deep-soil temperature (`SOILTEMP`).
 - **Global:** Cubed-sphere grid metrics, ETOPO1 topography/landmask, 3D ocean bathymetry + NOAA WOA23 T/S climatology, 12-month MODIS vegetation, 12-month MODIS albedo/`SNOALB`/`SOILTEMP`, and 3D + 12-month aerosol climatologies.
-- **Initial / Boundary Forcing:** NCEP GFS 0.25° (NOMADS live & AWS/UCAR historical 2015+), ARCO-ERA5 (1940+), DWD ICON-EU / ICON-D2, ECMWF IFS 0.25° (Global IC), CERRA (Europe), NOAA 20CRv3 (1806–2015), or 1-way parent CZ-NM `.nc` nesting.
+- **Initial / Boundary Forcing:** NCEP GFS 0.25° (NOMADS live & AWS/UCAR historical 2015+), NCEP GDAS/FNL (UCAR GDEX 0.25° 2015+ / 1.0° 1999+), ARCO-ERA5 (1940+), DWD ICON-EU / ICON-D2, ECMWF IFS 0.25° (Global IC), CERRA (Europe 1984–present), NOAA 20CRv3 (1806–2015), or 1-way parent CZ-NM `.nc` nesting.
 
 ## Quick Start
 

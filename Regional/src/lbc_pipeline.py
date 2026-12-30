@@ -155,9 +155,41 @@ class LBCPipeline:
             self.d_zs = sf["zs"]
             self.d_fr_land = sf["fr_land"]
 
-        # Precompute ICON-EU pure-water & pure-land EDT masks for land/sea-uncontaminated T_G (SST)
-        # Ocean-EDT is restricted to coastal/open sea (<= 5 ICON cells ~32 km) so Adriatic SST never
-        # extrapolates across the Alps onto inland lakes (Balaton, Alpine/Czech reservoirs, fishponds)!
+        # Load ICON-EU / ICON-D2 native surface elevation (HSURF) FIRST so both the coastal-ocean mask
+        # (<= 15 m ASL, excluding Alpine/Czech lakes) and inland lake temperature lapse-rate adjustment work cleanly!
+        self.d_hsurf_icon = None
+        icon_hsurf_cpu = None
+        hsurf_candidates = [
+            self.data_root / "invariant" / "HSURF.grib2",
+            self.data_root / "invariant" / ("HHL_66.grib2" if self.icon_model == "icon-d2" else "HHL_75.grib2"),
+            self.data_root / "invariant" / "HHL_75.grib2",
+            self.data_root / "invariant" / "HHL_66.grib2",
+        ]
+        hsurf_candidates.extend(sorted((self.src_dir.parent / "data" / "static").glob("*HSURF*.grib2")))
+        for hs_path in hsurf_candidates:
+            if hs_path.exists():
+                try:
+                    arr_hs, nlat_hs, nlon_hs, lat0_hs, lon0_hs, dlat_hs, dlon_hs = self._read_grib2_2d(hs_path)
+                    icon_hsurf_cpu = np.asarray(arr_hs, dtype=np.float32)
+                    d_hs_cz = cp.zeros(TOTAL_2D, dtype=cp.float32)
+                    self.k_interp_2d(
+                        self.blocks_2d, self.threads_2d,
+                        (
+                            cp.asarray(np.ascontiguousarray(icon_hsurf_cpu)),
+                            nlat_hs, nlon_hs,
+                            np.float32(lat0_hs), np.float32(lon0_hs),
+                            np.float32(dlat_hs), np.float32(dlon_hs),
+                            self.d_lat, self.d_lon, d_hs_cz,
+                        ),
+                    )
+                    self.d_hsurf_icon = d_hs_cz
+                    break
+                except Exception:
+                    continue
+
+        # Precompute ICON pure-water & pure-land EDT masks for land/sea-uncontaminated T_G (SST).
+        # Ocean-EDT is restricted to physical coastal/open sea (<= 35 km from low-elevation sea AND child zs <= 15 m)
+        # so Adriatic/Baltic SST never extrapolates onto inland lakes/rivers (works identically on ICON-EU & ICON-D2).
         self._icon_tg_water_idx = None
         self._icon_tg_land_idx = None
         self._icon_sea_dist = None
@@ -171,14 +203,21 @@ class LBCPipeline:
                 try:
                     icon_fr, nlat_fr, nlon_fr, lat0_fr, lon0_fr, dlat_fr, dlon_fr = self._read_grib2_2d(fr_path)
                     water_pure = icon_fr < 0.05
+                    if icon_hsurf_cpu is not None and icon_hsurf_cpu.shape == icon_fr.shape:
+                        ocean_pure = water_pure & (icon_hsurf_cpu <= 15.0)
+                        if not np.any(ocean_pure):
+                            ocean_pure = water_pure
+                    else:
+                        ocean_pure = water_pure
                     land_pure = icon_fr >= 0.50
-                    if np.any(water_pure) and np.any(land_pure):
-                        dist_sea, water_idx = distance_transform_edt(~water_pure, return_distances=True, return_indices=True)
+                    if np.any(ocean_pure) and np.any(land_pure):
+                        dx_fr_km = max(abs(float(dlat_fr)) * 111.1, 1.0)
+                        dist_sea_km, water_idx = distance_transform_edt(~ocean_pure, return_distances=True, return_indices=True)
                         self._icon_tg_water_idx = water_idx
-                        self._icon_sea_dist = dist_sea.astype(np.float32)
+                        self._icon_sea_dist = (dist_sea_km * dx_fr_km).astype(np.float32)
                         self._icon_tg_land_idx = distance_transform_edt(~land_pure, return_distances=False, return_indices=True)
                         self._icon_mask_shape = icon_fr.shape
-                        d_dist_cz = cp.zeros(TOTAL_2D, dtype=cp.float32)
+                        d_dist_km = cp.zeros(TOTAL_2D, dtype=cp.float32)
                         self.k_interp_2d(
                             self.blocks_2d, self.threads_2d,
                             (
@@ -186,16 +225,19 @@ class LBCPipeline:
                                 nlat_fr, nlon_fr,
                                 np.float32(lat0_fr), np.float32(lon0_fr),
                                 np.float32(dlat_fr), np.float32(dlon_fr),
-                                self.d_lat, self.d_lon, d_dist_cz,
+                                self.d_lat, self.d_lon, d_dist_km,
                             ),
                         )
-                        self._d_is_coastal_sea = (d_dist_cz <= 5.0)
+                        if self.d_zs is not None:
+                            self._d_is_coastal_sea = (d_dist_km <= 35.0) & (self.d_zs <= 15.0)
+                        else:
+                            self._d_is_coastal_sea = (d_dist_km <= 35.0)
                     break
                 except Exception:
                     continue
 
         # Cache realistic inland lake water temperature from h000 18 cm soil temperature
-        # (matches multi-day local thermal equilibrium + elevation lapse rate, free of daytime land heating)
+        # lapse-adjusted onto high-res Copernicus DEM terrain (multi-day local thermal equilibrium)
         tso18_path = self.data_root / "h000" / "T_SO_18.grib2"
         if tso18_path.exists():
             try:
@@ -213,39 +255,11 @@ class LBCPipeline:
                         self.d_lat, self.d_lon, d_lake_t,
                     ),
                 )
-                self._d_inland_lake_t = cp.clip(d_lake_t, 273.15, 303.15)
+                if self.d_zs is not None and self.d_hsurf_icon is not None:
+                    d_lake_t = d_lake_t - cp.float32(0.0065) * (self.d_zs - self.d_hsurf_icon)
+                self._d_inland_lake_t = cp.clip(d_lake_t, 273.5, 305.0)
             except Exception:
                 self._d_inland_lake_t = None
-
-        # Load ICON-EU native 6.5 km surface elevation (HSURF) for exact hypsometric PS &
-        # lapse-rate T2M/TG/soil_t adjustment onto high-res 2.0 km Copernicus DEM terrain.
-        self.d_hsurf_icon = None
-        hsurf_candidates = [
-            self.data_root / "invariant" / "HSURF.grib2",
-            self.data_root / "invariant" / ("HHL_66.grib2" if self.icon_model == "icon-d2" else "HHL_75.grib2"),
-            self.data_root / "invariant" / "HHL_75.grib2",
-            self.data_root / "invariant" / "HHL_66.grib2",
-        ]
-        hsurf_candidates.extend(sorted((self.src_dir.parent / "data" / "static").glob("*HSURF*.grib2")))
-        for hs_path in hsurf_candidates:
-            if hs_path.exists():
-                try:
-                    arr_hs, nlat_hs, nlon_hs, lat0_hs, lon0_hs, dlat_hs, dlon_hs = self._read_grib2_2d(hs_path)
-                    d_hs_cz = cp.zeros(TOTAL_2D, dtype=cp.float32)
-                    self.k_interp_2d(
-                        self.blocks_2d, self.threads_2d,
-                        (
-                            cp.asarray(np.ascontiguousarray(arr_hs, dtype=np.float32)),
-                            nlat_hs, nlon_hs,
-                            np.float32(lat0_hs), np.float32(lon0_hs),
-                            np.float32(dlat_hs), np.float32(dlon_hs),
-                            self.d_lat, self.d_lon, d_hs_cz,
-                        ),
-                    )
-                    self.d_hsurf_icon = d_hs_cz
-                    break
-                except Exception:
-                    continue
 
         T0 = 288.15
         GAMMA = 0.0065
@@ -601,11 +615,21 @@ class LBCPipeline:
             p_extrap = d_ps * cp.power(cp.maximum(1.0 - GAMMA_TER * d_dz_ter / tv_bot, 0.2), GRAV / (RD * GAMMA_TER))
             d_ps = cp.where(found_above, d_ps_above, p_extrap).astype(cp.float32)
 
-            # Lapse-adjust land T_2M and T_G onto 2.0 km terrain (preserve SST/water untouched)
+            # Lapse-adjust land T_2M and T_G onto child terrain, and set inland lakes/rivers (non-coastal water)
+            # to realistic local thermal equilibrium (0.75 * T_SO_18_adj + 0.25 * T_2M_adj, fallback T_2M_adj).
             if self.d_fr_land is not None:
                 is_land = self.d_fr_land >= 0.5
-                sfc_data["T_2M"] = cp.where(is_land, cp.clip(sfc_data["T_2M"] - GAMMA_TER * d_dz_ter, 210.0, 335.0), sfc_data["T_2M"])
+                t2m_adj = cp.clip(sfc_data["T_2M"] - GAMMA_TER * d_dz_ter, 210.0, 335.0)
+                sfc_data["T_2M"] = cp.where(is_land, t2m_adj, sfc_data["T_2M"])
                 sfc_data["T_G"] = cp.where(is_land, cp.clip(sfc_data["T_G"] - GAMMA_TER * d_dz_ter, 210.0, 335.0), sfc_data["T_G"])
+                if self._d_is_coastal_sea is not None:
+                    is_inland_water = (~is_land) & (~self._d_is_coastal_sea)
+                    if self._d_inland_lake_t is not None:
+                        t_lake_eq = cp.clip(cp.float32(0.75) * self._d_inland_lake_t + cp.float32(0.25) * t2m_adj, 273.5, 305.0)
+                    else:
+                        t_lake_eq = cp.clip(t2m_adj, 273.5, 305.0)
+                    sfc_data["T_G"] = cp.where(is_inland_water, t_lake_eq, sfc_data["T_G"])
+                    sfc_data["T_2M"] = cp.where(is_inland_water, t2m_adj, sfc_data["T_2M"])
             else:
                 sfc_data["T_2M"] = cp.clip(sfc_data["T_2M"] - GAMMA_TER * d_dz_ter, 210.0, 335.0)
                 sfc_data["T_G"] = cp.clip(sfc_data["T_G"] - GAMMA_TER * d_dz_ter, 210.0, 335.0)

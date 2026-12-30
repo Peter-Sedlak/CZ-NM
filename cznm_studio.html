@@ -135,6 +135,7 @@ table.bench th { background: #0e1528; color: var(--accent); }
               <option value="gfs_live" selected>NCEP GFS 0.25° Live (NOMADS / AWS S3)</option>
               <option value="gfs_hist">NCEP GFS 0.25° Historical (AWS S3 / UCAR GDEX 2015+)</option>
               <option value="gfs_anl">NCEP GFS 0.25° 6h Analyses (2015+)</option>
+              <option value="fnl">NCEP GDAS/FNL Final Analyses (Global · 0.25° 2015+ / 1.0° 1999+)</option>
               <option value="era5_arco">ARCO-ERA5 0.25° Reanalysis (1940+, Google Cloud)</option>
               <option value="20crv3">NOAA 20CRv3 1.0° Reanalysis (1806–2015)</option>
             </optgroup>
@@ -142,7 +143,7 @@ table.bench th { background: #0e1528; color: var(--accent); }
               <option value="icon_eu">DWD ICON-EU 6.5 km Live OpenData (Europe)</option>
               <option value="icon_d2">DWD ICON-D2 2.2 km Live OpenData (Central EU)</option>
               <option value="icon_eu_hist">DWD ICON-EU 6.5 km Historical (Source Coop)</option>
-              <option value="cerra">ECMWF CERRA 5.5 km Reanalysis (Europe 1984–2021)</option>
+              <option value="cerra">ECMWF CERRA 5.5 km Reanalysis (Europe 1984–Present)</option>
             </optgroup>
             <optgroup label="1-Way Downscale Nesting">
               <option value="cznm_nest">Nest Inside Parent CZ-NM NetCDF (2 km → 600 m → 150 m → 75 m)</option>
@@ -438,7 +439,7 @@ function onDxChanged() {
 
 function onLbcChange() {
   const src = document.getElementById('lbcSource').value;
-  document.getElementById('histDateRow').style.display = ['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','era5_arco','cerra','20crv3'].includes(src) ? 'grid' : 'none';
+  document.getElementById('histDateRow').style.display = ['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','fnl','era5_arco','cerra','20crv3'].includes(src) ? 'grid' : 'none';
   document.getElementById('parentNcRow').style.display = (src === 'cznm_nest') ? 'block' : 'none';
   document.getElementById('globalNestRow').style.display = (src === 'global_nest') ? 'block' : 'none';
   if (src === 'gfs_live') {
@@ -588,7 +589,7 @@ function recalcRegional() {
   const compFlag = noComp ? ' --no_compress' : '';
   const omlFlag = useOml ? '' : ' --no_ocean_physics';
 
-  if (['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','era5_arco','cerra','20crv3'].includes(lbc)) {
+  if (['icon_eu_hist','gfs_live','gfs_hist','gfs_anl','fnl','era5_arco','cerra','20crv3'].includes(lbc)) {
     const dtStr = document.getElementById('regDate').value.trim() || utcDate;
     const iniStr = document.getElementById('regInit').value;
     const srcArg = lbc === 'era5_arco' ? 'era5 --era5_backend arco' : (lbc === 'icon_eu_hist' ? 'icon_eu' : (lbc === 'gfs_live' || lbc === 'gfs_hist' ? 'gfs' : lbc));

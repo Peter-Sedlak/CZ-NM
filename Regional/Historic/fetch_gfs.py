@@ -1,19 +1,16 @@
 """
-Regional/Historic/fetch_gfs.py - Global NCEP GFS 0.25 deg Historical & Live Fetcher (2015-Present)
+Regional/Historic/fetch_gfs.py - Global NCEP GFS & GDAS/FNL Historical & Live Fetcher (1999-Present)
 
-Zero-login, worldwide 0.25 deg GFS fetcher powering BOTH:
-  1. 'gfs'     (Forecast Mode): True operational forecast chain from a single init cycle
-               (f000, f003, f006, ..., f{hours}) — works for BOTH 2015-2026 historical
-               real-forecast hindcasts AND live worldwide GFS Regional/LES runs today!
-  2. 'gfs_anl' (Analysis Mode): 6-hourly GFS f000 analyses across the simulation window.
+Zero-login, worldwide NCEP fetcher powering:
+  1. 'gfs'     (Forecast Mode): True operational 0.25 deg forecast chain from a single init cycle
+               (f000, f003, f006, ..., f{hours}) — 2015-present historical & live worldwide runs!
+  2. 'gfs_anl' (GFS Analysis Mode): 6-hourly GFS 0.25 deg f000 analyses (2015-present).
+  3. 'fnl'     (NCEP GDAS/FNL Final Analyses, 1999-present):
+               - 2015-07-08 -> present: UCAR GDEX `d083003` 0.25 deg GDAS/FNL (6h f00 / 3h f00+f03)
+               - 1999-07-30 -> 2015-07-07: UCAR GDEX `d083002` 1.0 deg FNL (6h GRIB2 >=2007-12-06, GRIB1 earlier)
 
-Smart 3-tier backend with automatic fallback:
-  - Tier 1: NOAA AWS S3 Open Data (`noaa-gfs-bdp-pds`) `.idx` byte-range (~40 MB/frame, 2021-02-26 -> today)
-  - Tier 2: UCAR GDEX `d084001` (`osdf-director` EU edge cache -> `data.gdex.ucar.edu`, 2015-01-15 -> present)
-  - Tier 3: NCEP NOMADS `.idx` byte-range (fallback for brand-new live cycles)
-
-Crops each global GRIB2 immediately to the target regional bounding box (with full 0E / 180E wrap)
-and caches compact `.npz` ReanalysisFrames (~3-6 MB/frame), deleting temporary full GDEX GRIB2s
+Crops each global GRIB immediately to the target regional bounding box (with full 0E / 180E wrap)
+and caches compact `.npz` ReanalysisFrames (~3-6 MB/frame), deleting temporary full GDEX GRIBs
 immediately so disk stays tiny.
 """
 
@@ -32,6 +29,9 @@ import numpy as np
 import requests
 
 GFS_SOIL_DEPTHS_M = np.array([0.05, 0.25, 0.70, 1.50], dtype=np.float32)
+FNL_0P25_START = datetime(2015, 7, 8, 0, 0)
+FNL_GRIB2_START = datetime(2007, 12, 6, 12, 0)
+FNL_1P0_START = datetime(1999, 7, 30, 18, 0)
 
 # Standard GFS pressure levels from 50 hPa down to 1000 hPa
 GFS_PL_HPA = [
@@ -263,12 +263,17 @@ def _parse_gfs_grib_to_frame(
             mslp_full = np.asarray(ds["prmsl"].values, dtype=np.float32)
         if "heightAboveGround" in ds.coords and "t2m" in ds and t2m_full is None:
             t2m_full = np.asarray(ds["t2m"].values, dtype=np.float32)
-        if include_soil_clouds and "depthBelowLandLayer" in ds.coords and ("st" in ds or "soilw" in ds):
-            order_s = np.argsort(np.asarray(ds["depthBelowLandLayer"].values, dtype=np.float32))
-            if "st" in ds and soil_t_full is None and len(order_s) >= 4:
-                soil_t_full = np.asarray(ds["st"].values, dtype=np.float32)[order_s[:4]]
-            if "soilw" in ds and soil_m_full is None and len(order_s) >= 4:
-                soil_m_full = np.asarray(ds["soilw"].values, dtype=np.float32)[order_s[:4]]
+        if include_soil_clouds and "depthBelowLandLayer" in ds.coords:
+            st_var = "st" if "st" in ds else ("t" if "t" in ds else None)
+            sm_var = "soilw" if "soilw" in ds else ("vsw" if "vsw" in ds else None)
+            if st_var or sm_var:
+                d_vals = np.atleast_1d(np.asarray(ds["depthBelowLandLayer"].values, dtype=np.float32))
+                order_s = np.argsort(d_vals)
+                if len(order_s) >= 2:
+                    if st_var and soil_t_full is None:
+                        soil_t_full = np.asarray(ds[st_var].values, dtype=np.float32)[order_s[:4]]
+                    if sm_var and soil_m_full is None:
+                        soil_m_full = np.asarray(ds[sm_var].values, dtype=np.float32)[order_s[:4]]
 
     if pl_t is None or pl_u is None or pl_v is None or lat_full is None or lon_full is None:
         raise RuntimeError(f"Failed to locate GFS isobaric t/u/v in {grib_path}")
@@ -334,9 +339,15 @@ def _parse_gfs_grib_to_frame(
 
     soil_t = soil_m = soil_depths = None
     if include_soil_clouds and soil_t_full is not None and soil_m_full is not None:
-        soil_depths = GFS_SOIL_DEPTHS_M.copy()
-        soil_t = np.stack([crop2(soil_t_full[k]) for k in range(4)], axis=0)
-        soil_m = np.stack([crop2(soil_m_full[k]) for k in range(4)], axis=0)
+        n_s = min(int(soil_t_full.shape[0]), int(soil_m_full.shape[0]))
+        if n_s == 4:
+            soil_depths = GFS_SOIL_DEPTHS_M.copy()
+        elif n_s == 2:
+            soil_depths = np.array([0.05, 1.05], dtype=np.float32)
+        else:
+            soil_depths = np.linspace(0.05, 1.50, n_s, dtype=np.float32)
+        soil_t = np.stack([crop2(soil_t_full[k]) for k in range(n_s)], axis=0)
+        soil_m = np.stack([crop2(soil_m_full[k]) for k in range(n_s)], axis=0)
         soil_t = np.where(np.isfinite(soil_t) & (soil_t > 180.0), soil_t, skt[None, :, :]).astype(np.float32)
         soil_m = np.clip(np.nan_to_num(soil_m, nan=0.28), 0.02, 0.70).astype(np.float32)
 
@@ -513,6 +524,155 @@ def fetch_gfs_frames(
         frames.append(fr)
         print(
             f"  [{idx+1:2d}/{len(req_list)}] fetched {valid_dt:%Y-%m-%d %H:%M}Z (f{fh:03d}) "
+            f"[{backend}, {sz_mb:.1f} MB -> {cfile.stat().st_size/(1024**2):.1f} MB crop, {time.perf_counter()-t0:.1f}s]",
+            flush=True,
+        )
+
+    return frames
+
+
+def _download_gdex_rel(rel_path: str, target_grib: Path, min_bytes: int = 2 * 1024 * 1024) -> Path:
+    """Download a GRIB file from UCAR GDEX (data.gdex.ucar.edu primary -> OSDF CDN fallback)."""
+    mirrors = [
+        f"https://data.gdex.ucar.edu/{rel_path}",
+        f"https://osdf-director.osg-htc.org/ncar/gdex/{rel_path}",
+    ]
+    last_err = None
+    for url in mirrors:
+        try:
+            tmp = target_grib.with_suffix(".tmp")
+            total = 0
+            with requests.get(url, stream=True, timeout=(15, 180)) as resp:
+                resp.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+                            total += len(chunk)
+            if total < min_bytes:
+                raise RuntimeError(f"GDEX file too small ({total} B)")
+            tmp.replace(target_grib)
+            return target_grib
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"UCAR GDEX failed for {rel_path}: {last_err}")
+
+
+def _download_fnl_grib(valid_dt: datetime, target_grib: Path) -> Tuple[Path, str]:
+    """
+    Download one NCEP GDAS/FNL global analysis GRIB from UCAR GDEX (zero-login):
+      - >= 2015-07-08 00Z: d083003 (0.25 deg GDAS/FNL; 00/06/12/18Z -> f00, 03/09/15/21Z -> prev 6Z f03)
+      - 1999-07-30 .. 2015-07-07 (or fallback): d083002 (1.0 deg FNL; GRIB2 >= 2007-12-06 12Z, GRIB1 earlier)
+    """
+    errs = []
+    if valid_dt >= FNL_0P25_START:
+        rem_h = valid_dt.hour % 6
+        if rem_h in (0, 3):
+            cyc_dt = valid_dt - timedelta(hours=rem_h)
+            fstr = f"f{rem_h:02d}"
+            y = cyc_dt.strftime("%Y")
+            ym = cyc_dt.strftime("%Y%m")
+            ymd_h = cyc_dt.strftime("%Y%m%d%H")
+            rel = f"d083003/{y}/{ym}/gdas1.fnl0p25.{ymd_h}.{fstr}.grib2"
+            try:
+                return _download_gdex_rel(rel, target_grib, min_bytes=5 * 1024 * 1024), f"UCAR-GDEX(d083003 0.25° {fstr})"
+            except Exception as e:
+                errs.append(f"d083003: {e}")
+
+    # d083002 1.0 deg FNL (6-hourly 00/06/12/18Z only)
+    if valid_dt.hour % 6 == 0 and valid_dt >= FNL_1P0_START:
+        y = valid_dt.strftime("%Y")
+        m = valid_dt.strftime("%m")
+        ymd = valid_dt.strftime("%Y%m%d")
+        hh = valid_dt.strftime("%H")
+        if valid_dt >= FNL_GRIB2_START:
+            rel = f"d083002/grib2/{y}/{y}.{m}/fnl_{ymd}_{hh}_00.grib2"
+            lbl = "UCAR-GDEX(d083002 1.0° GRIB2)"
+        else:
+            rel = f"d083002/grib1/{y}/{y}.{m}/fnl_{ymd}_{hh}_00.grib1"
+            lbl = "UCAR-GDEX(d083002 1.0° GRIB1)"
+        try:
+            return _download_gdex_rel(rel, target_grib, min_bytes=1 * 1024 * 1024), lbl
+        except Exception as e:
+            errs.append(f"d083002: {e}")
+
+    raise RuntimeError(f"All NCEP FNL backends failed for {valid_dt:%Y-%m-%d %H}Z ({'; '.join(errs)})")
+
+
+def fetch_fnl_frames(
+    start_dt: datetime,
+    hours: int,
+    lat_bounds: Tuple[float, float],
+    lon_bounds: Tuple[float, float],
+    cache_dir: Path,
+    cadence_h: int = 6,
+    keep_grib: bool = False,
+) -> List[Dict]:
+    """
+    Fetch standardized NCEP GDAS/FNL Final Analysis ReanalysisFrames (1999-present, zero-login):
+      - >= 2015-07-08: 0.25 deg GDAS/FNL (d083003), supports 3-hourly (f00+f03) or 6-hourly (f00)
+      - 1999-07-30 .. 2015-07-07: 1.0 deg FNL (d083002), 6-hourly (00/06/12/18Z)
+    """
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    is_hi_res = start_dt >= FNL_0P25_START
+    if is_hi_res:
+        step_h = 3 if int(cadence_h) <= 3 else 6
+        if start_dt.hour % 3 != 0:
+            raise ValueError(f"FNL 0.25° timestamps are 3-hourly (00/03/06/09/12/15/18/21Z); got {start_dt:%Y-%m-%d %H}Z")
+    else:
+        step_h = max(6, int(cadence_h))
+        if step_h % 6 != 0:
+            step_h = 6
+        if start_dt.hour % 6 != 0:
+            raise ValueError(f"Pre-2015 FNL 1.0° (d083002) analyses are 6-hourly (00/06/12/18Z); got {start_dt:%Y-%m-%d %H}Z")
+
+    times: List[datetime] = []
+    h = 0
+    while h <= hours:
+        times.append(start_dt + timedelta(hours=h))
+        h += step_h
+    end_target = start_dt + timedelta(hours=hours)
+    if times[-1] < end_target:
+        rem = (step_h - (end_target.hour % step_h)) % step_h
+        times.append(end_target + timedelta(hours=rem))
+
+    res_lbl = "0.25° (d083003)" if is_hi_res else "1.0° (d083002)"
+    print(
+        f"[NCEP FNL {res_lbl}] Fetching {len(times)} frames "
+        f"({start_dt:%Y-%m-%d %H}Z + {hours}h, cadence={step_h}h) via UCAR GDEX (zero-login)...",
+        flush=True,
+    )
+
+    frames: List[Dict] = []
+    for idx, valid_dt in enumerate(times):
+        tag_res = "0p25" if valid_dt >= FNL_0P25_START else "1p0"
+        cfile = cache_dir / f"fnl_{tag_res}_{valid_dt:%Y%m%d_%H}Z.npz"
+        if cfile.exists() and cfile.stat().st_size > 50_000:
+            fr = _load_gfs_cache(cfile)
+            frames.append(fr)
+            print(f"  [{idx+1:2d}/{len(times)}] cached  {valid_dt:%Y-%m-%d %H:%M}Z ({tag_res})", flush=True)
+            continue
+
+        t0 = time.perf_counter()
+        ext = ".grib2" if (valid_dt >= FNL_GRIB2_START) else ".grib1"
+        grib_tmp = cache_dir / f"raw_fnl_{valid_dt:%Y%m%d_%H}Z{ext}"
+        grib_path, backend = _download_fnl_grib(valid_dt, grib_tmp)
+        sz_mb = grib_path.stat().st_size / (1024 ** 2)
+        fr = _parse_gfs_grib_to_frame(
+            grib_path, valid_dt=valid_dt, lat_bounds=lat_bounds, lon_bounds=lon_bounds,
+            source_label="fnl", include_soil_clouds=(idx == 0),
+        )
+        _save_gfs_cache(cfile, fr)
+        if not keep_grib:
+            try:
+                grib_path.unlink()
+            except OSError:
+                pass
+        frames.append(fr)
+        print(
+            f"  [{idx+1:2d}/{len(times)}] fetched {valid_dt:%Y-%m-%d %H:%M}Z "
             f"[{backend}, {sz_mb:.1f} MB -> {cfile.stat().st_size/(1024**2):.1f} MB crop, {time.perf_counter()-t0:.1f}s]",
             flush=True,
         )

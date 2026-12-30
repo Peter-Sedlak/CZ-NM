@@ -569,7 +569,9 @@ __global__ void kernel_lsm_soil_and_snow(
     float* __restrict__ snow_t,                  // [TOTAL_2D] Prognostic 1-layer snow temperature [K, <= 273.15] (nullable)
     float* __restrict__ snow_liq,                // [TOTAL_2D] Prognostic snowpack liquid water [kg/m^2] (nullable)
     const float* __restrict__ snoalb_in,         // [TOTAL_2D] Spatial max snow albedo SNOALB [0.25..0.85] (nullable)
-    const float* __restrict__ t_deep_in          // [TOTAL_2D] Annual mean deep-soil T [K] (SOILTEMP lower BC, nullable)
+    const float* __restrict__ t_deep_in,         // [TOTAL_2D] Annual mean deep-soil T [K] (SOILTEMP lower BC, nullable)
+    const float* __restrict__ precip_hail_rate,  // [TOTAL_2D] Convective hail+graupel rate [kg/(m^2*s)] (nullable)
+    float* __restrict__ hail_we                  // [TOTAL_2D] Prognostic warm-ground unmelted hail SWE [kg/m^2] (nullable)
 ) {
     int ti = blockDim.x * blockIdx.x + threadIdx.x;
     int tj = blockDim.y * blockIdx.y + threadIdx.y;
@@ -582,6 +584,7 @@ __global__ void kernel_lsm_soil_and_snow(
         // Ocean / water: skin temperature remains fixed to SST, no soil/snow diffusion
         if (snow_t != nullptr) snow_t[idx] = fminf(tsk[idx], 273.15f);
         if (snow_liq != nullptr) snow_liq[idx] = 0.0f;
+        if (hail_we != nullptr) hail_we[idx] = 0.0f;
         return;
     }
 
@@ -686,25 +689,89 @@ __global__ void kernel_lsm_soil_and_snow(
         dhl_dt = fminf(fmaxf(dh_dt + dle_dt, 2.0f), 250.0f);
     }
     // Top ~3 cm snow crust heat capacity (~12,600 J/(m^2*K)) prevents calm-valley skin cold spikes
-    float c_skin = 1200.0f * (1.0f + 1.50f * urb_f) + 12600.0f * f_snow;
-    float df_dt = -(dlw_out_dt + dhl_dt + g0_coeff);
-    float eff_cap = -df_dt + c_skin / dt;
-
-    // Incoming solid precipitation (snow, graupel, hail): melt directly on warm bare ground with L_f cooling
-    // so heavy convective hail/graupel physically cools warm surfaces without freezing soil below 0 C!
+    float w_hail = (hail_we != nullptr) ? fmaxf(hail_we[idx], 0.0f) : 0.0f;
+    float hail_rate = (precip_hail_rate != nullptr) ? fmaxf(precip_hail_rate[idx], 0.0f) : 0.0f;
     float snow_rate = (precip_solid_rate != nullptr) ? fmaxf(precip_solid_rate[idx], 0.0f) : 0.0f;
+    float rain_rate_in = (precip_liq_rate != nullptr) ? fmaxf(precip_liq_rate[idx], 0.0f) : 0.0f;
+
+    float g_tot = dlw_out_dt + dhl_dt + g0_coeff;
     float melt_rate = 0.0f; // kg/(m^2*s)
     float q_melt_fall = 0.0f;
+    float dq_melt_dt = 0.0f;
     float dswe_fall = snow_rate * dt;
+
+    // 1a. Synoptic snowfall onto warm bare ground: dt-independent steady-state energy cap (g_tot).
+    //     Light wet snow melts cleanly; heavy wet snow exceeding g_tot*(T_skin-273.15) naturally begins accumulating!
     if (dswe_fall > 0.0f && (t_skin > 274.5f || t_so0 > 276.15f) && swe <= 0.05f) {
-        melt_rate += snow_rate;
-        float q_avail_warm = fmaxf(t_skin - 273.15f, 0.0f) * eff_cap * 0.85f;
-        q_melt_fall = fminf(snow_rate * LF, q_avail_warm);
-        dswe_fall = 0.0f;
+        float q_snow_max = g_tot * fmaxf(t_skin - 273.15f, 0.0f) * 0.85f;
+        float q_snow_use = fminf(snow_rate * LF, q_snow_max);
+        float snow_melt_r = q_snow_use / LF;
+        melt_rate += snow_melt_r;
+        q_melt_fall += q_snow_use;
+        dswe_fall = fmaxf(snow_rate - snow_melt_r, 0.0f) * dt;
     }
 
+    // 1b. Convective hail/graupel: cold ground merges into snowpack; warm ground enters prognostic
+    //     surface hail reservoir w_hail [kg/m^2] with Poisson fractional cover & finite physical heat-transfer melt.
+    float f_hail = 0.0f;
+    if (hail_rate > 0.0f || w_hail > 1.0e-5f) {
+        bool cold_pack_regime = (swe > 0.20f) || (t_skin <= 274.5f && t_so0 <= 275.5f);
+        if (cold_pack_regime) {
+            dswe_fall += hail_rate * dt + w_hail;
+            w_hail = 0.0f;
+        } else {
+            w_hail += hail_rate * dt;
+            // Poisson monolayer coverage (W0 = 6.0 kg/m^2 ~ 1.1 cm packed hail @ 550 kg/m^3)
+            // plus spherical stone surface-area law A ~ m^(2/3) so isolated hailstones melt in finite time!
+            float w_norm = w_hail / 6.0f;
+            f_hail = 1.0f - expf(-w_norm);
+            float f_area = 1.0f - expf(-powf(w_norm, 0.6667f));
+            float a_3d = 1.0f + 1.5f * (1.0f - f_hail);
+            float dt_skin_w = fmaxf(t_skin - 273.15f, 0.0f);
+            float dt_so0_w  = fmaxf(t_so0  - 273.15f, 0.0f);
+            // Recover atmospheric air temp above freezing directly from bulk flux identity:
+            // h_sens = dh_dt * (t_skin - t_air) => dh_dt * (t_air - 273.15) = dh_dt * (t_skin - 273.15) - h_sens
+            float dt_air_w = fmaxf(dt_skin_w - h_sens / fmaxf(dh_dt, 1.0f), 0.0f);
+
+            // Physical dt-independent heat fluxes into 0 C melting hailstones [W/m^2]:
+            //   soil conduction + turbulent air sensible/condensation + net ice radiation + warm rain enthalpy
+            float q_h_soil = f_area * g0_bare * dt_so0_w;
+            float q_h_air  = f_area * a_3d * (dh_dt + 0.5f * dle_dt) * dt_air_w;
+            float q_h_rad  = f_area * fmaxf(0.45f * fmaxf(swdown[idx], 0.0f) + emis * (lw_in - 315.65f), 0.0f);
+            float q_h_rain = f_area * a_3d * 4186.0f * rain_rate_in * dt_air_w;
+
+            // Surface-coupled melt sink cannot cool bare/composite skin below 273.15 K
+            float q_h_sfc_pot = q_h_soil + q_h_air + q_h_rad;
+            float q_h_tot_pot = q_h_sfc_pot + q_h_rain;
+            if (q_h_tot_pot > 1.0e-4f) {
+                float dw_pot  = (q_h_tot_pot * dt) / LF;
+                float dw_melt = fminf(w_hail, dw_pot);
+                w_hail -= dw_melt;
+                if (w_hail < 1.0e-5f) {
+                    dw_melt += w_hail;
+                    w_hail = 0.0f;
+                }
+                melt_rate += dw_melt / dt;
+                float frac_used = fminf(dw_melt / fmaxf(dw_pot, 1.0e-9f), 1.0f);
+                // Smoothly taper surface-extracted cooling as T_skin approaches 273.15 K (0 C ice floor)
+                float f_above0 = fminf(dt_skin_w / 1.5f, 1.0f);
+                q_melt_fall += q_h_sfc_pot * frac_used * f_above0;
+                dq_melt_dt  += (q_h_sfc_pot * frac_used / 1.5f) * ((dt_skin_w < 1.5f) ? 1.0f : 0.0f);
+            }
+            // High-albedo reflection of fresh white hail blanket (alpha_hail ~ 0.55)
+            float sw_refl_hail = f_hail * fmaxf(0.55f - alb_eff, 0.0f) * fmaxf(swdown[idx], 0.0f);
+            sw_net = fmaxf(sw_net - sw_refl_hail, 0.0f);
+        }
+    }
+    if (hail_we != nullptr) {
+        hail_we[idx] = w_hail;
+    }
+
+    float c_hail = fminf(w_hail, 30.0f) * 2090.0f;
+    float c_skin = 1200.0f * (1.0f + 1.50f * urb_f) + 12600.0f * f_snow + c_hail;
+    float eff_cap = g_tot + dq_melt_dt + c_skin / dt;
+
     // Surface residual energy flux: exact Kirchhoff law F = SW_net + emis*LW_down - emis*sigma*T^4 - H - LE - G0 - Q_melt
-    float g_tot = -df_dt;
     float t_skin_prev = t_skin;
     float f_res = sw_net + emis * lw_in - lw_out - h_sens - le_lat - g0 - q_melt_fall;
     float delta_tsk = f_res / eff_cap;

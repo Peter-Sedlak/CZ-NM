@@ -1,5 +1,5 @@
 """
-Regional/Historic/fetch_cerra.py - Copernicus CERRA (5.5 km Europe, 1984-2021) Fetcher & Reader
+Regional/Historic/fetch_cerra.py - Copernicus CERRA (5.5 km Europe, 1984-present) Fetcher & Reader
 
 Downloads 3-hourly CERRA pressure-level & single-level (plus optional soil) GRIB2 files via
 the Copernicus Climate Data Store API (`cdsapi`, using ~/.cdsapirc) and decodes them cleanly
